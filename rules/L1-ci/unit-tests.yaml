@@ -1,0 +1,7 @@
+id: l1-unit-tests
+layer: L1
+name: "Unit tests"
+severity: required
+type: command
+command: "python3 -m pytest tests/ -v --tb=short"
+fail_message: "Unit tests failed."

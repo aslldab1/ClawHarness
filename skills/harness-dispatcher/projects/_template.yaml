@@ -1,0 +1,39 @@
+# Project Configuration Template
+# Copy this file to <project-name>.yaml and fill in the values.
+
+# GitHub repository (required)
+repo: "owner/repo-name"
+
+# Issue label prefix — only Issues with labels starting with this prefix
+# will be picked up by the dispatcher.
+label_prefix: "harness:"
+
+# Planner agent settings
+planner:
+  model: "claude-sonnet-4-20250514"
+  prompt: "prompts/planner.md"       # Path to planner prompt template
+  max_subtasks: 10                   # Guard against over-decomposition
+
+# Coder agent settings
+coder:
+  model: "claude-sonnet-4-20250514"
+  prompt: "prompts/coder.md"         # Path to coder prompt template
+  branch_prefix: "harness/"          # Branch naming: harness/<issue>-<slug>
+  max_retries: 2                     # Retry failed subtasks up to N times
+
+# Validator agent settings
+validator:
+  model: "claude-sonnet-4-20250514"
+  prompt: "prompts/validator.md"     # Path to validator prompt template
+  rule_layers: [L1, L2, L3]         # Which rule layers to enforce
+  fail_on: "required"               # Fail PR if any "required" rule fails
+
+# Notification settings
+notify:
+  channel: "github"                  # github | slack
+  # slack_webhook: ""               # Required if channel is "slack"
+  post_plan_comment: true            # Post plan summary on the Issue
+  post_result_comment: true          # Post validation result on the Issue
+
+# Schedule (cron expression)
+cron: "*/15 * * * *"

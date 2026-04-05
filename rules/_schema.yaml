@@ -1,0 +1,21 @@
+type: object
+required: [id, layer, name, severity, type]
+properties:
+  id: {type: string, description: "Unique rule identifier"}
+  layer: {type: string, enum: [L1, L2, L3]}
+  name: {type: string, description: "Human-readable rule name"}
+  severity: {type: string, enum: [required, recommended, info]}
+  type: {type: string, enum: [command, grep, llm]}
+  enabled: {type: boolean, default: true}
+  command: {type: string}
+  pass_pattern: {type: string}
+  fail_message: {type: string}
+  pattern: {type: string}
+  target: {type: string}
+  prompt: {type: string}
+  context: {type: array, items: {type: string}}
+  pass_criteria: {type: string}
+  fail_criteria: {type: string}
+  added_by: {type: string}
+  added_at: {type: string}
+  reason: {type: string}

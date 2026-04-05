@@ -1,0 +1,21 @@
+id: l3-diff-vs-acceptance
+layer: L3
+name: "Diff vs acceptance criteria review"
+severity: required
+type: llm
+prompt: |
+  You are a senior code reviewer. Compare the PR diff against the acceptance
+  criteria defined in the linked Issue or plan document.
+
+  For each acceptance criterion:
+  1. State whether it is SATISFIED, PARTIALLY SATISFIED, or NOT SATISFIED.
+  2. Cite the specific diff hunks that support your judgment.
+
+  Output a final VERDICT: PASS if all required criteria are satisfied,
+  otherwise FAIL with a list of unmet criteria.
+context:
+  - "CLAUDE.md"
+  - "docs/machine/contracts/*.md"
+pass_criteria: "VERDICT: PASS"
+fail_criteria: "VERDICT: FAIL"
+fail_message: "PR diff does not satisfy all acceptance criteria. See LLM review output for details."

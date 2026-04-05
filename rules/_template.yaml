@@ -1,0 +1,33 @@
+# Rule Template
+# Copy this file and fill in the fields for your rule type.
+# See _schema.yaml for the full schema definition.
+
+id: ""                # Unique rule identifier (e.g., l1-lint, l3-security)
+layer: L1             # L1 (CI gate), L2 (E2E), L3 (LLM review)
+name: ""              # Human-readable rule name
+severity: required    # required | recommended | info
+type: command         # command | grep | llm
+enabled: true
+
+# --- Fields for type: command ---
+# command: "ruff check src/ --output-format=text"
+# pass_pattern: ""          # Optional regex; if set, stdout must match to pass
+# fail_message: "Check failed."
+
+# --- Fields for type: grep ---
+# pattern: "TODO|FIXME"     # Regex pattern to search for
+# target: "src/"            # File or directory to search in
+# fail_message: "Found prohibited patterns."
+
+# --- Fields for type: llm ---
+# prompt: "Review the following diff for security issues."
+# context:                  # Files or globs fed to the LLM as context
+#   - "CLAUDE.md"
+#   - "docs/machine/contracts/*.md"
+# pass_criteria: "No critical issues found."
+# fail_criteria: "Critical security vulnerability detected."
+
+# --- Metadata (optional) ---
+# added_by: ""
+# added_at: ""
+# reason: ""

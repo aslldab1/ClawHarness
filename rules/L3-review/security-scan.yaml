@@ -1,0 +1,29 @@
+id: l3-security-scan
+layer: L3
+name: "Security vulnerability scan"
+severity: required
+type: llm
+prompt: |
+  You are a security engineer. Scan the PR diff for security vulnerabilities.
+
+  Check for:
+  - Hardcoded secrets (API keys, passwords, tokens)
+  - SQL injection vectors (raw string interpolation in queries)
+  - XSS vulnerabilities (unsanitized user input rendered as HTML)
+  - Path traversal (user-controlled file paths without validation)
+  - Insecure deserialization
+  - Missing authentication or authorization checks
+  - Sensitive data exposure in logs or error messages
+
+  For each finding, report:
+  - Severity: CRITICAL / HIGH / MEDIUM / LOW
+  - File and line range
+  - Description and recommended fix
+
+  Output a final VERDICT: PASS if no CRITICAL or HIGH issues found,
+  otherwise FAIL with the list of findings.
+context:
+  - "src/**/*.py"
+pass_criteria: "VERDICT: PASS"
+fail_criteria: "VERDICT: FAIL"
+fail_message: "Security vulnerabilities detected. See LLM review output for details."

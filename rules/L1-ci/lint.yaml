@@ -1,0 +1,7 @@
+id: l1-lint
+layer: L1
+name: "Lint check (ruff)"
+severity: required
+type: command
+command: "ruff check src/ --output-format=text"
+fail_message: "Lint errors found. Run 'ruff check src/' to see details."
