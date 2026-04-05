@@ -58,3 +58,19 @@ def completed(issue: int, repo: str) -> Notification:
         title=f"已完成 #{issue}",
         body=f"🎉 #{issue} 已完成并合并",
     )
+
+
+def send(notification: Notification, *, provider: str = "github") -> bool:
+    """Dispatch a notification to the specified provider."""
+    if provider == "feishu":
+        from engine.feishu_notifier import send_feishu_notification
+        return send_feishu_notification(notification)
+    elif provider == "github":
+        from cli.github_client import post_comment
+        try:
+            post_comment(notification.repo, notification.issue, notification.body)
+            return True
+        except RuntimeError:
+            return False
+    else:
+        raise ValueError(f"Unknown notification provider: {provider}")

@@ -60,3 +60,16 @@ ruff check engine/ tests/
 # 加载并验证规则
 python3 -c "from engine.rule_loader import load_rules; print(load_rules('rules/'))"
 ```
+
+## CLI 命令
+
+```bash
+# 初始化项目
+harness init --repo owner/repo --project-dir .
+
+# 巡检一轮（cron 调用）
+harness patrol --config .harness/config.yaml
+
+# 手动验证
+harness validate --rules-dirs rules/,.harness/rules/
+```

@@ -1,66 +1,53 @@
 # ClawHarness Dispatcher
 
-> An OpenClaw Skill that orchestrates automated Issue-to-PR pipelines using
-> the ClawHarness engine.
+> An OpenClaw Skill that orchestrates automated Issue-to-PR pipelines.
 
-## What It Does
+## Commands
 
-The Harness Dispatcher watches configured GitHub repositories for new Issues
-matching a label prefix (e.g., `harness:ready`). When triggered, it:
+### harness patrol
 
-1. **Plans** — Invokes the Planner agent to decompose the Issue into subtasks
-   and route each to `claude` or `codex`.
-2. **Codes** — Dispatches subtasks to the Coder agent (sequentially, respecting
-   dependencies).
-3. **Validates** — Runs the L1/L2/L3 rule layers against the resulting changes.
-4. **Reports** — Posts a summary comment on the Issue and opens a PR if all
-   checks pass.
+Run one patrol cycle: scan all harness Issues, dispatch each based on current state.
 
-## Trigger
+```bash
+harness patrol --config /path/to/project/.harness/config.yaml
+```
 
-- **Cron**: Runs every 15 minutes by default (configurable).
-- **Manual**: `claw run harness-dispatcher --repo owner/repo --issue 42`
+### harness init
+
+Initialize a project for ClawHarness:
+
+```bash
+harness init --repo owner/repo --project-dir /path/to/project
+```
+
+This creates `.harness/` directory, config template, GitHub labels, and CI workflow.
+
+### harness validate
+
+Run validation rules manually:
+
+```bash
+harness validate --rules-dirs rules/,.harness/rules/ --diff "$(git diff main...HEAD)"
+```
+
+## Cron Setup
+
+Register with OpenClaw for automatic patrol every 5 minutes:
+
+```bash
+openclaw cron add \
+  --name "harness-patrol" \
+  --cron "*/5 * * * *" \
+  --tz "Asia/Shanghai" \
+  --message "harness patrol --config /path/to/.harness/config.yaml"
+```
+
+## State Machine
+
+Issues progress through: `new` → `planning` → `plan-review` → `implementing` → `validating` → `human-review` → `done`
+
+With `blocked` as an escape state for human intervention.
 
 ## Configuration
 
-Project-specific settings live in `projects/<project-name>.yaml`. See
-`projects/_template.yaml` for the full schema.
-
-Key settings:
-
-| Setting | Default | Description |
-|---------|---------|-------------|
-| `repo` | (required) | GitHub repository (`owner/name`) |
-| `label_prefix` | `harness:` | Issue label prefix to match |
-| `planner.model` | `claude-sonnet-4-20250514` | Model for planning |
-| `coder.model` | `claude-sonnet-4-20250514` | Model for coding |
-| `validator.model` | `claude-sonnet-4-20250514` | Model for validation |
-| `notify.channel` | `github` | Where to post results (`github`, `slack`) |
-| `cron` | `*/15 * * * *` | Cron schedule expression |
-
-## Installation
-
-```bash
-# Clone the skill into your OpenClaw skills directory
-claw install harness-dispatcher
-
-# Or manually
-git clone https://github.com/aslldab1/ClawHarness.git ~/.openclaw/skills/harness-dispatcher
-```
-
-## Dependencies
-
-- Python 3.11+
-- `gh` CLI (authenticated)
-- Docker (for sandbox-based E2E rules)
-- OpenClaw runtime
-
-## Files
-
-```
-skills/harness-dispatcher/
-  SKILL.md                       # This file
-  projects/
-    _template.yaml               # Project config template
-    <project-name>.yaml          # Per-project config
-```
+See `projects/_template.yaml` for the full configuration schema.
