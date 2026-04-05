@@ -5,6 +5,33 @@
 
 ---
 
+## Step 0：背景知识沉淀（集成测试前置步骤）
+
+在执行集成测试之前，需将项目设计背景从 Claw-Coach brainstorm 文档中提炼并固化到 ClawHarness 项目下，确保后续任何 Claude 会话都能理解架构决策的来龙去脉。
+
+**来源文档**（共 8 份，位于 `Claw-Coach/.superpowers/brainstorm/95995-1775360682/content/`）：
+
+| 文件 | 内容 |
+|------|------|
+| `approaches.html` | 三种架构方案对比（Pipeline / 事件驱动 / OpenClaw 中心），最终选型 C 的原因 |
+| `design-1-architecture.html` | 状态机设计、7 个 label 状态、Workflow 与事件映射、多 Agent 独立进程架构 |
+| `design-2-routing-validator.html` | Claude vs Codex 分流规则、L1/L2/L3 三层验收管线、自动修复循环 |
+| `design-2b-validator-rules.html` | 规则引擎设计、3 种规则类型（command/grep/llm）、3 种严重性、规则扩展流程 |
+| `design-3-structure.html` | 框架 vs 消费方分离、三层文档保障、通知链路设计 |
+| `design-4-integration.html` | 原始 webhook 驱动方案（5 个参与者的交互链路） |
+| `design-4b-resilience.html` | 容错升级：轮询优先 + webhook 加速、并发锁、检查点断点续跑 |
+| `design-5-openclaw-centric.html` | 最终采用的 OpenClaw 中心化架构，OpenClaw 作为唯一调度中心 |
+
+**产出文档**：`docs/background/design-decisions.md`（已创建）
+
+**验证点**：新 Claude 会话阅读 `design-decisions.md` 后，应能回答：
+- 为什么选 OpenClaw 中心化而非 GitHub Actions webhook 驱动？
+- `progress.json` 与 GitHub label 不一致时以哪个为准？
+- 什么类型的 subtask 分配给 Claude vs Codex？
+- 规则引擎如何扩展新规则？
+
+---
+
 ## 背景与问题
 
 现有 109 个测试全部是 mock-based 单元测试，测试内部逻辑分支，不验证任何真实外部依赖。真实链路上存在以下已知问题：
