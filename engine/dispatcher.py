@@ -1,7 +1,9 @@
 """State machine dispatcher with lock mechanism and idempotent dispatch."""
 from __future__ import annotations
+
 from datetime import datetime, timedelta
 from pathlib import Path
+
 from engine.models import Progress, SubtaskProgress
 
 ACTION_MAP: dict[str, str | None] = {

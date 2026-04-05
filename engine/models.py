@@ -1,9 +1,9 @@
 """Pydantic data models for ClawHarness."""
 
 from datetime import datetime
-from typing import Literal, Optional
+from typing import List, Literal, Optional
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 
 class Subtask(BaseModel):
@@ -110,13 +110,13 @@ class RuleDefinition(BaseModel):
 
     # llm-type fields
     prompt: Optional[str] = None
-    context: Optional[str] = None
+    context: List[str] = Field(default_factory=list)
     pass_criteria: Optional[str] = None
     fail_criteria: Optional[str] = None
 
     # metadata
     added_by: Optional[str] = None
-    added_at: Optional[datetime] = None
+    added_at: Optional[str] = None
     reason: Optional[str] = None
 
 

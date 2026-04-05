@@ -1,18 +1,18 @@
 """Tests for engine.dispatcher module."""
 from __future__ import annotations
+
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Optional
 
 import pytest
 
 from engine.dispatcher import (
+    _load_or_create_progress,
+    _save_progress,
     detect_stale_running,
     get_next_action,
     release_lock,
     try_acquire_lock,
-    _load_or_create_progress,
-    _save_progress,
 )
 from engine.models import Progress, SubtaskProgress
 

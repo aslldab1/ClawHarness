@@ -1,6 +1,7 @@
 """Tests for engine.rule_loader."""
-import yaml
 import pytest
+import yaml
+
 from engine.rule_loader import load_rules, load_rules_from_dirs
 
 
@@ -16,8 +17,8 @@ class TestLoadRules:
     def test_rules_sorted_by_layer(self, tmp_rules_dir):
         rules = load_rules(tmp_rules_dir)
         layers = [r.layer for r in rules]
-        l1_indices = [i for i, l in enumerate(layers) if l == "L1"]
-        l3_indices = [i for i, l in enumerate(layers) if l == "L3"]
+        l1_indices = [i for i, layer in enumerate(layers) if layer == "L1"]
+        l3_indices = [i for i, layer in enumerate(layers) if layer == "L3"]
         assert all(i < j for i in l1_indices for j in l3_indices)
 
     def test_skips_non_yaml_files(self, tmp_rules_dir):

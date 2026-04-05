@@ -1,7 +1,7 @@
 """Tests for validator pipeline."""
 import yaml
-import pytest
-from engine.validator import run_validation, format_report_markdown
+
+from engine.validator import format_report_markdown, run_validation
 
 
 class TestRunValidation:
