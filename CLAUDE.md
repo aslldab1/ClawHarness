@@ -44,9 +44,12 @@ ClawHarness 是一个独立的自动化开发流程框架。OpenClaw 做调度�
 ## 开发原则
 
 1. **所有 engine/ 代码必须有对应测试** — 覆盖率 >= 80%
-2. **progress.json 是唯一的状态 source of truth** — label 不一致时以 progress.json 为准
+2. **GitHub Issue 是唯一的状态 source of truth** — label + issue comment 中的 harness meta 驱动状态机
 3. **规则不硬编码** — 所有验收逻辑通过 YAML 规则文件定义
-4. **幂等性** — Dispatcher 同一状态重复调用不会产生副作用
+4. **幂等性** — Orchestration 同一状态重复调用不会产生副作用
+5. **修改 OpenClaw 配置前必须与用户确认** — 包括但不限于 cron 调度、skill 定义、dispatch 规则、OpenClaw 服务配置等任何涉及 OpenClaw 的变更，必须先向用户说明变更内容和原因，得到明确确认后再执行
+6. **每次更新代码后必须执行 /everything-claude-code:update-docs** — 确保文档与代码保持同步
+7. **设计文档使用 HTML 格式** — 通过 Canvas 画图确保可读性，存放在 `docs/` 目录下
 
 ## 命令
 

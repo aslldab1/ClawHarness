@@ -1,0 +1,1086 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ClawHarness v2 - 设计文档</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --surface: #161b22;
+    --border: #30363d;
+    --text: #e6edf3;
+    --text-muted: #8b949e;
+    --accent: #58a6ff;
+    --accent2: #3fb950;
+    --accent3: #d29922;
+    --accent4: #f85149;
+    --code-bg: #1c2128;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.7;
+    padding: 40px 20px;
+  }
+  .container { max-width: 960px; margin: 0 auto; }
+  h1 { font-size: 2em; margin-bottom: 8px; color: var(--accent); }
+  h2 {
+    font-size: 1.5em; margin-top: 48px; margin-bottom: 16px;
+    padding-bottom: 8px; border-bottom: 1px solid var(--border);
+    color: var(--text);
+  }
+  h3 { font-size: 1.15em; margin-top: 28px; margin-bottom: 10px; color: var(--accent); }
+  p, li { margin-bottom: 8px; }
+  ul, ol { padding-left: 24px; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code {
+    background: var(--code-bg); padding: 2px 6px; border-radius: 4px;
+    font-family: 'SF Mono', 'Fira Code', monospace; font-size: 0.9em;
+  }
+  pre {
+    background: var(--code-bg); padding: 16px; border-radius: 8px;
+    overflow-x: auto; margin: 12px 0; border: 1px solid var(--border);
+  }
+  pre code { background: none; padding: 0; }
+  table {
+    width: 100%; border-collapse: collapse; margin: 12px 0;
+    font-size: 0.95em;
+  }
+  th, td {
+    padding: 10px 14px; border: 1px solid var(--border); text-align: left;
+  }
+  th { background: var(--surface); color: var(--accent); font-weight: 600; }
+  td { background: var(--bg); }
+  .meta {
+    color: var(--text-muted); font-size: 0.9em; margin-bottom: 32px;
+    border-left: 3px solid var(--accent); padding-left: 12px;
+  }
+  .callout {
+    background: var(--surface); border: 1px solid var(--border);
+    border-left: 4px solid var(--accent3); padding: 14px 18px;
+    border-radius: 6px; margin: 16px 0;
+  }
+  .callout.danger { border-left-color: var(--accent4); }
+  .callout.success { border-left-color: var(--accent2); }
+  canvas { display: block; margin: 20px auto; border-radius: 8px; }
+  .canvas-wrap {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 8px; padding: 16px; margin: 16px 0;
+    overflow-x: auto;
+  }
+  .canvas-title {
+    font-size: 0.85em; color: var(--text-muted); margin-bottom: 8px;
+    text-transform: uppercase; letter-spacing: 0.5px;
+  }
+  .badge {
+    display: inline-block; padding: 2px 8px; border-radius: 12px;
+    font-size: 0.8em; font-weight: 600;
+  }
+  .badge-opus { background: #8957e5; color: #fff; }
+  .badge-sonnet { background: #1f6feb; color: #fff; }
+  .badge-keep { background: #238636; color: #fff; }
+  .badge-delete { background: #da3633; color: #fff; }
+  .badge-new { background: #1f6feb; color: #fff; }
+  section { margin-bottom: 40px; }
+</style>
+</head>
+<body>
+<div class="container">
+
+<h1>ClawHarness v2 设计文档</h1>
+<div class="meta">
+  日期: 2026-04-08 &nbsp;|&nbsp; 状态: 草稿 &nbsp;|&nbsp; 作者: shuzai + Claude<br>
+  参考: <a href="https://www.anthropic.com/engineering/harness-design-long-running-apps">Anthropic — 长时运行代理应用的 Harness 设计</a>
+</div>
+
+<!-- ============================================================ -->
+<section>
+<h2>1. 概述</h2>
+
+<p>ClawHarness 是一个 Claude Code 插件，自动化 GitHub Issue 到 PR 的完整流水线。OpenClaw 通过定时任务触发 Shell 脚本；Shell 脚本启动 Claude 会话执行四个专属 Skill：<strong>Orchestration（编排）</strong>、<strong>Planner（规划）</strong>、<strong>Generator（生成）</strong>、<strong>Evaluator（验收）</strong>。</p>
+
+<h3>1.1 设计原则</h3>
+<ul>
+  <li><strong>职责分离</strong> &mdash; 每个 Agent 只做一件事，运行在独立的 <code>claude -p</code> 会话中</li>
+  <li><strong>外部评估</strong> &mdash; 做事的 Agent 和评判的 Agent 永远分离</li>
+  <li><strong>GitHub 作为唯一状态源</strong> &mdash; 所有状态存储在 Issue label、comment 和子 Issue 中</li>
+  <li><strong>上下文隔离</strong> &mdash; Orchestration 在独立工作目录运行；子 Agent 在项目目录或 worktree 中运行</li>
+  <li><strong>幂等派发</strong> &mdash; 相同状态 + 相同输入 = 相同决策，重复运行安全</li>
+  <li><strong>状态修复</strong> &mdash; label 是提示，产物是事实；Orchestration 每轮自动修复不一致</li>
+</ul>
+
+<h3>1.2 系统全景</h3>
+<div class="canvas-wrap">
+  <div class="canvas-title">架构全景图</div>
+  <canvas id="cvOverview" width="900" height="420"></canvas>
+</div>
+
+</section>
+
+<!-- ============================================================ -->
+<section>
+<h2>2. 角色与职责</h2>
+
+<table>
+  <tr>
+    <th>角色</th><th>身份</th><th>工作目录</th><th>CLAUDE.md</th><th>模型</th>
+  </tr>
+  <tr>
+    <td><strong>OpenClaw</strong></td><td>定时调度器</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td>
+  </tr>
+  <tr>
+    <td><strong>patrol.sh</strong></td><td>进程管理器</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td>
+  </tr>
+  <tr>
+    <td><strong>Orchestration</strong></td><td>决策层</td><td><code>--work-dir</code></td><td>Harness 身份</td><td><span class="badge badge-opus">opus</span></td>
+  </tr>
+  <tr>
+    <td><strong>Planner</strong></td><td>任务分解器</td><td>项目目录</td><td>项目知识</td><td><span class="badge badge-opus">opus</span></td>
+  </tr>
+  <tr>
+    <td><strong>Generator</strong></td><td>代码实现者</td><td>Git worktree</td><td>项目知识</td><td><span class="badge badge-sonnet">sonnet</span>（默认）</td>
+  </tr>
+  <tr>
+    <td><strong>Evaluator</strong></td><td>质量验收</td><td>项目目录</td><td>项目知识</td><td><span class="badge badge-sonnet">sonnet</span>（默认）</td>
+  </tr>
+</table>
+
+<div class="callout">
+  <strong>模型升级规则：</strong>Generator 和 Evaluator 默认使用 Sonnet，当 <code>retry_count &ge; 2</code> 时 Orchestration 可升级至 Opus。
+</div>
+
+</section>
+
+<!-- ============================================================ -->
+<section>
+<h2>3. 插件结构</h2>
+
+<pre><code>ClawHarness/
+├── .claude-plugin/
+│   └── plugin.json                  # 插件清单
+├── skills/
+│   ├── orchestration/
+│   │   └── SKILL.md                 # claw-harness:orchestration
+│   ├── planner/
+│   │   └── SKILL.md                 # claw-harness:planner
+│   ├── generator/
+│   │   └── SKILL.md                 # claw-harness:generator
+│   └── evaluator/
+│       └── SKILL.md                 # claw-harness:evaluator
+├── scripts/
+│   └── patrol.sh                    # OpenClaw entry point
+├── engine/
+│   ├── github_client.py             # gh CLI wrapper (incl. child issue CRUD)
+│   ├── models.py                    # Rule data models
+│   ├── rule_loader.py               # YAML rule loader
+│   ├── rule_executor.py             # Rule executor (command/grep/llm)
+│   └── validator.py                 # L1→L2→L3 validation pipeline
+├── rules/
+│   ├── L1/                          # CI checks
+│   ├── L2/                          # E2E validation
+│   ├── L3/                          # LLM review
+│   └── _template.yaml
+├── tests/
+├── docs/
+│   └── design.html                  # This document
+├── CLAUDE.md
+└── pyproject.toml</code></pre>
+
+<h3>3.1 plugin.json</h3>
+<pre><code>{
+  "name": "claw-harness",
+  "version": "0.1.0",
+  "description": "Automated dev pipeline: GitHub Issue → Plan → Generate → Evaluate → PR",
+  "author": { "name": "shuzai" },
+  "license": "MIT",
+  "skills": ["./skills/"]
+}</code></pre>
+
+</section>
+
+<!-- ============================================================ -->
+<section>
+<h2>4. 数据流</h2>
+
+<h3>4.1 两阶段派发</h3>
+<div class="canvas-wrap">
+  <div class="canvas-title">patrol.sh 执行流程</div>
+  <canvas id="cvPatrol" width="900" height="340"></canvas>
+</div>
+
+<h3>4.2 patrol.sh 参数</h3>
+<pre><code>patrol.sh \
+  --repo shuzai/Claw-Coach \
+  --project-dir /Users/lin/workspace/AI/git/Claw-Coach \
+  --work-dir /tmp/harness/claw-coach</code></pre>
+
+<p>所有输出文件（dispatch-queue.json、日志、worktree、归档）均写入 <code>--work-dir</code> 目录下。多个 cron 任务可通过不同的 <code>--work-dir</code> 并行运行。</p>
+
+<h3>4.3 dispatch-queue.json</h3>
+<pre><code>[
+  {
+    "repo": "shuzai/Claw-Coach",
+    "project_dir": "/Users/lin/.../Claw-Coach",
+    "issue": 86,
+    "action": "plan",
+    "skill": "planner",
+    "model": "opus"
+  },
+  {
+    "repo": "shuzai/Claw-Coach",
+    "project_dir": "/Users/lin/.../Claw-Coach",
+    "issue": 91,
+    "action": "generate",
+    "skill": "generator",
+    "model": "sonnet",
+    "child_issue": 91,
+    "branch": "harness/87"
+  }
+]</code></pre>
+
+<h3>4.4 工作目录结构</h3>
+<pre><code>/tmp/harness/claw-coach/
+├── logs/
+│   ├── orchestration-1712534400.log
+│   ├── planner-86-1712534410.log
+│   ├── generator-91-1712534500.log
+│   └── evaluator-87-1712534800.log
+├── worktrees/
+│   ├── issue-91/          ← git worktree
+│   └── issue-92/
+├── archive/
+│   └── queue-1712534400.json
+└── dispatch-queue.json    ← current round (archived after use)</code></pre>
+
+</section>
+
+<!-- ============================================================ -->
+<section>
+<h2>5. Skill 详细设计</h2>
+
+<h3>5.1 Orchestration（编排）</h3>
+
+<table>
+  <tr><th>项目</th><th>说明</th></tr>
+  <tr><td>工作目录</td><td><code>--work-dir</code>（与任何项目隔离）</td></tr>
+  <tr><td>CLAUDE.md</td><td>声明 harness 编排身份</td></tr>
+  <tr><td>输入</td><td>通过 <code>gh issue list</code> 读取 GitHub Issues</td></tr>
+  <tr><td>输出</td><td><code>dispatch-queue.json</code></td></tr>
+  <tr><td>上下文大小</td><td>极小（仅 issue 列表 + label 状态）</td></tr>
+</table>
+
+<p><strong>执行逻辑：</strong></p>
+<ol>
+  <li>读取 <code>--repo</code> 参数</li>
+  <li><code>gh issue list --label harness:*</code> &mdash; 获取所有 harness issue</li>
+  <li>对每个 issue：读取 label + 最新的 <code>&lt;!-- harness:meta --&gt;</code> comment</li>
+  <li><strong>状态修复</strong> &mdash; 验证 label 与实际产物是否一致：
+    <ul>
+      <li><code>harness:planning</code> + plan comment 已存在 + 超过 30 分钟 &rarr; 修复 label 向前推进</li>
+      <li><code>harness:implementing</code> + 子 issue 已关闭但 label 未推进 &rarr; 修复</li>
+      <li><code>harness:validating</code> + evaluator 报告已存在 &rarr; 根据报告结果修复</li>
+    </ul>
+  </li>
+  <li>对 <code>implementing</code> 状态的 issue：扫描子 issue，检查依赖是否满足，找到第一个可执行的子 issue</li>
+  <li>根据修复后的状态确定每个 issue 的动作（见下方决策表）</li>
+  <li>根据重试次数确定模型（opus/sonnet）</li>
+  <li>写入 <code>dispatch-queue.json</code>，退出</li>
+</ol>
+
+<h3>Orchestration 决策表</h3>
+<table>
+  <tr><th>Label</th><th>动作</th><th>派发 Skill</th><th>模型</th></tr>
+  <tr><td><code>harness:new</code></td><td>规划</td><td>planner</td><td>opus</td></tr>
+  <tr><td><code>harness:planning</code></td><td>跳过（进行中）</td><td>&mdash;</td><td>&mdash;</td></tr>
+  <tr><td><code>harness:plan-review</code></td><td>跳过（等待人工审批）</td><td>&mdash;</td><td>&mdash;</td></tr>
+  <tr><td><code>harness:implementing</code></td><td>查找下一个可执行的子 issue</td><td>planner 或 generator</td><td>opus / sonnet</td></tr>
+  <tr><td><code>harness:validating</code></td><td>验收</td><td>evaluator</td><td>sonnet</td></tr>
+  <tr><td><code>harness:human-review</code></td><td>跳过（等待人工）</td><td>&mdash;</td><td>&mdash;</td></tr>
+  <tr><td><code>harness:done</code></td><td>跳过</td><td>&mdash;</td><td>&mdash;</td></tr>
+  <tr><td><code>harness:blocked</code></td><td>跳过</td><td>&mdash;</td><td>&mdash;</td></tr>
+</table>
+
+<div class="callout">
+  对于 <code>harness:implementing</code>：如果子 issue 的 label 为 <code>harness:new</code>，派发 <strong>planner</strong>（递归规划）。如果子 issue 依赖已满足，派发 <strong>generator</strong>。
+</div>
+
+<!-- ---- -->
+<h3>5.2 Planner（规划）</h3>
+
+<table>
+  <tr><th>项目</th><th>说明</th></tr>
+  <tr><td>工作目录</td><td>项目目录</td></tr>
+  <tr><td>CLAUDE.md</td><td>项目 CLAUDE.md（技术栈、架构）</td></tr>
+  <tr><td>输入</td><td><code>--repo</code>、<code>--issue</code>（issue 编号）</td></tr>
+  <tr><td>输出</td><td>GitHub 子 issue 和/或计划 comment</td></tr>
+  <tr><td>上下文大小</td><td>中等（项目知识 + issue 内容 + 分解推理）</td></tr>
+</table>
+
+<p><strong>执行逻辑：</strong></p>
+<ol>
+  <li><code>gh issue view $ISSUE</code> &mdash; 读取标题和内容</li>
+  <li>读取项目 CLAUDE.md 获取技术上下文</li>
+  <li>评估规模：
+    <ul>
+      <li><strong>小需求</strong>（一轮 TDD 可完成）&rarr; 在 issue comment 中写入执行计划，转为 <code>implementing</code></li>
+      <li><strong>大需求</strong>（需要拆分）&rarr; 创建带结构化元数据的子 issue，转为 <code>plan-review</code></li>
+    </ul>
+  </li>
+  <li>对子 issue，在 body 中写入 <code>Harness Metadata</code> 区块：
+    <pre><code>## Harness Metadata
+- parent: #86
+- depends_on: [#91, #92]
+- executor: claude
+- complexity: high
+- risk: medium
+
+## Acceptance Criteria
+- [ ] API endpoint returns 200
+- [ ] Test coverage &ge; 80%</code></pre>
+  </li>
+  <li>在父 issue 发布计划摘要 comment（依赖关系图表）</li>
+  <li>发布 harness meta comment 记录 planner 完成状态：
+    <pre><code>&lt;!-- harness:meta
+plan_completed_at: 2026-04-08T10:30:00Z
+needs_plan_review: true
+reason: "5 child issues, includes DB schema change"
+--&gt;</code></pre>
+  </li>
+  <li>切换 label：
+    <ul>
+      <li>小需求：<code>harness:new</code> &rarr; <code>harness:implementing</code></li>
+      <li>大需求 + 需要审批：<code>harness:new</code> &rarr; <code>harness:plan-review</code></li>
+      <li>大需求 + 无需审批：<code>harness:new</code> &rarr; <code>harness:implementing</code></li>
+    </ul>
+  </li>
+</ol>
+
+<h3>Planner 验收标准（用于 Evaluator Layer B）</h3>
+<p>Planner 在子 issue body 中定义每个任务的验收标准。后续 Evaluator 的 LLM 层会读取这些标准，结合 diff 判断实现是否满足需求。</p>
+
+<h3>递归规划</h3>
+<div class="canvas-wrap">
+  <div class="canvas-title">递归 Planner 调用</div>
+  <canvas id="cvRecursive" width="900" height="280"></canvas>
+</div>
+
+<!-- ---- -->
+<h3>5.3 Generator（生成）</h3>
+
+<table>
+  <tr><th>项目</th><th>说明</th></tr>
+  <tr><td>工作目录</td><td>Git worktree（<code>$WORK_DIR/worktrees/issue-$N</code>）</td></tr>
+  <tr><td>CLAUDE.md</td><td>项目 CLAUDE.md</td></tr>
+  <tr><td>输入</td><td><code>--repo</code>、<code>--issue</code>（子 issue 编号）</td></tr>
+  <tr><td>输出</td><td>特性分支上的 git commit</td></tr>
+  <tr><td>上下文大小</td><td>大（项目知识 + 任务详情 + 代码读写）</td></tr>
+</table>
+
+<p><strong>执行逻辑：</strong></p>
+<ol>
+  <li><code>gh issue view $ISSUE</code> &mdash; 读取描述、验收标准，以及之前 evaluator 的反馈（如果是重试）</li>
+  <li>在 worktree 中的指定分支上工作</li>
+  <li>TDD 流程：写测试 &rarr; 实现 &rarr; 通过 &rarr; 重构</li>
+  <li>在特性分支上 <code>git commit</code></li>
+  <li>在子 issue 发布执行摘要 comment</li>
+  <li>关闭子 issue 或打上 <code>harness:done</code> label</li>
+  <li>检查所有兄弟子 issue 是否已完成 &rarr; 如果是，切换父 issue：<code>implementing</code> &rarr; <code>validating</code></li>
+</ol>
+
+<div class="callout">
+  <strong>Worktree 生命周期：</strong>patrol.sh 在调用 Generator 前创建 worktree，并保留给 Evaluator 使用。在验收完成或 issue 结束后清理。
+</div>
+
+<!-- ---- -->
+<h3>5.4 Evaluator（验收）</h3>
+
+<table>
+  <tr><th>项目</th><th>说明</th></tr>
+  <tr><td>工作目录</td><td>项目目录（或 worktree，如果可用）</td></tr>
+  <tr><td>CLAUDE.md</td><td>项目 CLAUDE.md</td></tr>
+  <tr><td>输入</td><td><code>--repo</code>、<code>--issue</code>、<code>--branch</code></td></tr>
+  <tr><td>输出</td><td>验收报告（作为 GitHub comment）</td></tr>
+  <tr><td>上下文大小</td><td>中等（diff + 规则执行结果）</td></tr>
+</table>
+
+<p><strong>两层规则体系：</strong></p>
+
+<table>
+  <tr><th>层级</th><th>来源</th><th>规则类型</th><th>示例</th></tr>
+  <tr>
+    <td><strong>A &mdash; 项目级</strong></td>
+    <td><code>rules/</code> 和 <code>.harness/rules/</code>（人工配置的 YAML）</td>
+    <td>command、grep、llm</td>
+    <td>lint 通过、测试通过、无硬编码密钥、覆盖率 &ge; 80%</td>
+  </tr>
+  <tr>
+    <td><strong>B &mdash; 任务级</strong></td>
+    <td>子 issue body 中的验收标准（Planner 产出）</td>
+    <td>LLM 评估</td>
+    <td>"API 返回 200"、"搜索组件已存在"</td>
+  </tr>
+</table>
+
+<p><strong>执行逻辑：</strong></p>
+<ol>
+  <li><code>git diff main...$BRANCH</code> &mdash; 获取完整 diff</li>
+  <li>加载并执行 Layer A 规则（L1 &rarr; L2 &rarr; L3），使用 <code>engine/validator.py</code></li>
+  <li>从子 issue body 读取验收标准，通过 LLM 对比 diff 评估（Layer B）</li>
+  <li>在父 issue 发布格式化的验收报告</li>
+  <li>发布 harness meta comment 记录结果：
+    <pre><code>&lt;!-- harness:meta
+evaluator_result: fail
+generator_attempts: 2
+last_fail_reason: "test coverage 72% < 80%"
+--&gt;</code></pre>
+  </li>
+  <li>根据结果切换 label（见下方重试策略）</li>
+</ol>
+
+</section>
+
+<!-- ============================================================ -->
+<section>
+<h2>6. 状态机</h2>
+
+<div class="canvas-wrap">
+  <div class="canvas-title">Issue 状态机</div>
+  <canvas id="cvStateMachine" width="900" height="380"></canvas>
+</div>
+
+<h3>6.1 重试策略</h3>
+
+<div class="canvas-wrap">
+  <div class="canvas-title">Evaluator 失败重试流程</div>
+  <canvas id="cvRetry" width="900" height="300"></canvas>
+</div>
+
+<table>
+  <tr><th>条件</th><th>动作</th><th>Label 切换</th></tr>
+  <tr>
+    <td>Evaluator 通过</td>
+    <td>进入人工审查</td>
+    <td><code>validating</code> &rarr; <code>human-review</code></td>
+  </tr>
+  <tr>
+    <td>Evaluator 失败，generator_attempts &lt; 3</td>
+    <td>重试 Generator</td>
+    <td><code>validating</code> &rarr; <code>implementing</code></td>
+  </tr>
+  <tr>
+    <td>Evaluator 失败，generator_attempts &ge; 3</td>
+    <td>重新规划</td>
+    <td><code>validating</code> &rarr; <code>planning</code>（重新调用 planner）</td>
+  </tr>
+  <tr>
+    <td>Evaluator 失败，planner_reattempts &ge; 1</td>
+    <td>人工介入</td>
+    <td>&rarr; <code>blocked</code></td>
+  </tr>
+</table>
+
+<h3>6.2 状态修复机制</h3>
+
+<p>Orchestration 每轮扫描时执行修复，处理崩溃的 Agent：</p>
+
+<table>
+  <tr><th>观察到的状态</th><th>预期产物</th><th>产物存在 + 超时（&gt;30分钟）</th><th>产物不存在 + 超时</th></tr>
+  <tr>
+    <td><code>harness:planning</code></td>
+    <td>Issue 上的 Plan comment</td>
+    <td>修复 label &rarr; <code>implementing</code> 或 <code>plan-review</code></td>
+    <td>重新派发 planner</td>
+  </tr>
+  <tr>
+    <td><code>harness:implementing</code></td>
+    <td>子 issue 已关闭 / commit 已存在</td>
+    <td>推进到下一个子 issue 或 &rarr; <code>validating</code></td>
+    <td>重新派发 generator</td>
+  </tr>
+  <tr>
+    <td><code>harness:validating</code></td>
+    <td>Evaluator 报告 comment</td>
+    <td>根据报告结果执行对应切换</td>
+    <td>重新派发 evaluator</td>
+  </tr>
+</table>
+
+<h3>6.3 Harness Meta Comment</h3>
+<p>Issue 上的不可见 HTML 注释，用于追踪重试次数、时间戳和模型决策：</p>
+<pre><code>&lt;!-- harness:meta
+plan_completed_at: 2026-04-08T10:30:00Z
+needs_plan_review: false
+generator_attempts: 1
+planner_reattempts: 0
+evaluator_result: null
+last_fail_reason: null
+--&gt;</code></pre>
+<p>Orchestration 读取每个 issue 的<strong>最新</strong> meta comment。每个 Agent 追加新的 meta comment（不编辑已有的），以保留审计轨迹。</p>
+
+</section>
+
+<!-- ============================================================ -->
+<section>
+<h2>7. patrol.sh 设计</h2>
+
+<pre><code>#!/usr/bin/env bash
+set -euo pipefail
+
+# ---- Arguments ----
+REPO=""
+PROJECT_DIR=""
+WORK_DIR=""
+HARNESS_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --repo)        REPO="$2"; shift 2 ;;
+    --project-dir) PROJECT_DIR="$2"; shift 2 ;;
+    --work-dir)    WORK_DIR="$2"; shift 2 ;;
+    *)             echo "Unknown arg: $1"; exit 1 ;;
+  esac
+done
+
+[[ -z "$REPO" || -z "$PROJECT_DIR" || -z "$WORK_DIR" ]] && \
+  { echo "Usage: patrol.sh --repo OWNER/REPO --project-dir DIR --work-dir DIR"; exit 1; }
+
+mkdir -p "$WORK_DIR/logs" "$WORK_DIR/archive" "$WORK_DIR/worktrees"
+TS=$(date +%s)
+
+# ---- Phase 1: Orchestration ----
+ORCH_SKILL="$HARNESS_DIR/skills/orchestration/SKILL.md"
+ORCH_LOG="$WORK_DIR/logs/orchestration-$TS.log"
+
+claude -p "$(cat "$ORCH_SKILL")
+
+repo: $REPO
+project_dir: $PROJECT_DIR
+work_dir: $WORK_DIR" \
+  --model opus \
+  --output-format stream-json \
+  | tee "$ORCH_LOG"
+
+QUEUE="$WORK_DIR/dispatch-queue.json"
+if [[ ! -f "$QUEUE" ]]; then
+  echo "[patrol] No tasks to dispatch"
+  exit 0
+fi
+
+# ---- Phase 2: Dispatch ----
+jq -c '.[]' "$QUEUE" | while read -r entry; do
+  SKILL=$(echo "$entry" | jq -r '.skill')
+  ISSUE=$(echo "$entry" | jq -r '.issue')
+  MODEL=$(echo "$entry" | jq -r '.model // "sonnet"')
+  CHILD=$(echo "$entry" | jq -r '.child_issue // empty')
+  BRANCH=$(echo "$entry" | jq -r '.branch // empty')
+  SKILL_FILE="$HARNESS_DIR/skills/$SKILL/SKILL.md"
+  LOG="$WORK_DIR/logs/$SKILL-${CHILD:-$ISSUE}-$TS.log"
+
+  case $SKILL in
+    planner)
+      claude -p "$(cat "$SKILL_FILE")
+
+repo: $REPO
+issue: $ISSUE" \
+        --model "$MODEL" \
+        --cwd "$PROJECT_DIR" \
+        --output-format stream-json \
+        | tee "$LOG"
+      ;;
+
+    generator)
+      WT_DIR="$WORK_DIR/worktrees/issue-${CHILD}"
+      if [[ ! -d "$WT_DIR" ]]; then
+        git -C "$PROJECT_DIR" worktree add "$WT_DIR" "$BRANCH" 2>/dev/null \
+          || git -C "$PROJECT_DIR" worktree add -b "$BRANCH" "$WT_DIR"
+      fi
+      claude -p "$(cat "$SKILL_FILE")
+
+repo: $REPO
+issue: ${CHILD:-$ISSUE}" \
+        --model "$MODEL" \
+        --cwd "$WT_DIR" \
+        --output-format stream-json \
+        | tee "$LOG"
+      ;;
+
+    evaluator)
+      WT_DIR="$WORK_DIR/worktrees/issue-${CHILD}"
+      CWD="${WT_DIR:-$PROJECT_DIR}"
+      [[ ! -d "$CWD" ]] && CWD="$PROJECT_DIR"
+      claude -p "$(cat "$SKILL_FILE")
+
+repo: $REPO
+issue: $ISSUE
+branch: $BRANCH" \
+        --model "$MODEL" \
+        --cwd "$CWD" \
+        --output-format stream-json \
+        | tee "$LOG"
+      ;;
+  esac
+done
+
+# ---- Cleanup ----
+mv "$QUEUE" "$WORK_DIR/archive/queue-$TS.json"
+echo "[patrol] Round $TS complete"</code></pre>
+
+</section>
+
+<!-- ============================================================ -->
+<section>
+<h2>8. 代码复用评估</h2>
+
+<h3>保留（设计思路复用，代码重写）</h3>
+<table>
+  <tr><th>模块</th><th>保留内容</th><th>目标位置</th></tr>
+  <tr><td><code>engine/rule_loader.py</code> <span class="badge badge-keep">保留</span></td><td>YAML 加载、去重、层级排序</td><td><code>engine/rule_loader.py</code></td></tr>
+  <tr><td><code>engine/rule_executor.py</code> <span class="badge badge-keep">保留</span></td><td>command/grep/llm 执行器</td><td><code>engine/rule_executor.py</code></td></tr>
+  <tr><td><code>engine/validator.py</code> <span class="badge badge-keep">保留</span></td><td>L1&rarr;L2&rarr;L3 管线 + markdown 报告</td><td><code>engine/validator.py</code></td></tr>
+  <tr><td><code>engine/models.py</code> (Rule*) <span class="badge badge-keep">保留</span></td><td>RuleDefinition、RuleResult、ValidationReport</td><td><code>engine/models.py</code></td></tr>
+  <tr><td><code>cli/github_client.py</code> <span class="badge badge-keep">保留</span></td><td>gh CLI 封装</td><td><code>engine/github_client.py</code>（+ 子 issue CRUD）</td></tr>
+  <tr><td><code>rules/</code> <span class="badge badge-keep">保留</span></td><td>YAML 规则文件</td><td><code>rules/</code></td></tr>
+</table>
+
+<h3>删除（被 skill + shell 替代）</h3>
+<table>
+  <tr><th>模块</th><th>原因</th></tr>
+  <tr><td><code>engine/planner_agent.py</code> <span class="badge badge-delete">删除</span></td><td>被 planner skill 替代</td></tr>
+  <tr><td><code>engine/coder_agent.py</code> <span class="badge badge-delete">删除</span></td><td>被 generator skill 替代</td></tr>
+  <tr><td><code>engine/dispatcher.py</code> <span class="badge badge-delete">删除</span></td><td>被 orchestration skill 替代</td></tr>
+  <tr><td><code>engine/router.py</code> <span class="badge badge-delete">删除</span></td><td>路由逻辑移入 orchestration</td></tr>
+  <tr><td><code>engine/notifier.py</code> <span class="badge badge-delete">删除</span></td><td>通知改由 issue comment + OpenClaw 处理</td></tr>
+  <tr><td><code>engine/feishu_notifier.py</code> <span class="badge badge-delete">删除</span></td><td>同上</td></tr>
+  <tr><td><code>engine/executor.py</code> <span class="badge badge-delete">删除</span></td><td>执行逻辑在 skill 中</td></tr>
+  <tr><td><code>cli/</code>（全部）<span class="badge badge-delete">删除</span></td><td>CLI 被 skill + patrol.sh 替代</td></tr>
+  <tr><td><code>engine/models.py</code> (Plan/Progress/Subtask*) <span class="badge badge-delete">删除</span></td><td>状态存储在 GitHub，不再需要本地文件</td></tr>
+  <tr><td><code>prompts/</code> <span class="badge badge-delete">删除</span></td><td>内容合并到 skill 文件中</td></tr>
+  <tr><td><code>skills/harness-dispatcher/</code> <span class="badge badge-delete">删除</span></td><td>旧 skill，已替代</td></tr>
+  <tr><td><code>docs/*.md</code> <span class="badge badge-delete">删除</span></td><td>被本 HTML 文档替代</td></tr>
+</table>
+
+</section>
+
+<!-- ============================================================ -->
+<section>
+<h2>9. 错误处理</h2>
+
+<table>
+  <tr><th>层级</th><th>错误场景</th><th>处理方式</th></tr>
+  <tr><td><strong>patrol.sh</strong></td><td><code>claude -p</code> 非零退出</td><td>记录错误，继续处理队列下一条</td></tr>
+  <tr><td><strong>patrol.sh</strong></td><td>dispatch-queue.json 不存在</td><td>正常退出（本轮无任务）</td></tr>
+  <tr><td><strong>patrol.sh</strong></td><td>Worktree 创建失败</td><td>记录错误，跳过该条目</td></tr>
+  <tr><td><strong>Orchestration</strong></td><td><code>gh</code> CLI 失败</td><td>写入空队列，patrol.sh 正常退出</td></tr>
+  <tr><td><strong>Planner</strong></td><td>执行中崩溃（子 issue 只创建了一部分）</td><td>下轮：orchestration 状态修复检测并重新派发</td></tr>
+  <tr><td><strong>Generator</strong></td><td>实现中崩溃</td><td>Worktree 保留部分工作；下轮重新派发</td></tr>
+  <tr><td><strong>Evaluator</strong></td><td>规则执行超时</td><td>单条规则标记为 FAIL，继续执行剩余规则</td></tr>
+  <tr><td><strong>任意 Agent</strong></td><td>状态卡住（超过 30 分钟无进展）</td><td>Orchestration 状态修复重新派发</td></tr>
+</table>
+
+</section>
+
+<!-- ============================================================ -->
+<section>
+<h2>10. 日志</h2>
+
+<p>patrol.sh 使用 <code>--output-format stream-json</code>，每行是一个 JSON 事件：</p>
+<pre><code>{"type":"system","content":"Starting planner for issue #86"}
+{"type":"tool_use","tool":"Bash","input":"gh issue view 86 ..."}
+{"type":"tool_result","output":"..."}
+{"type":"text","content":"Plan: 3 subtasks identified..."}</code></pre>
+
+<p>查询日志：</p>
+<pre><code># 仅文本输出
+cat logs/planner-86-*.log | jq -r 'select(.type=="text") | .content'
+
+# 仅工具调用
+cat logs/planner-86-*.log | jq 'select(.type=="tool_use")'
+
+# 仅错误
+cat logs/planner-86-*.log | jq 'select(.type=="error")'</code></pre>
+
+</section>
+
+<!-- ============================================================ -->
+<section>
+<h2>11. 具体示例：Issue #86</h2>
+
+<div class="canvas-wrap">
+  <div class="canvas-title">Issue #86 完整生命周期</div>
+  <canvas id="cvExample" width="900" height="520"></canvas>
+</div>
+
+<h3>逐轮执行过程</h3>
+<table>
+  <tr><th>Cron 轮次</th><th>Orchestration 看到</th><th>派发</th><th>结果</th></tr>
+  <tr>
+    <td>第 1 轮</td>
+    <td>#86 <code>harness:new</code></td>
+    <td>Planner (opus)</td>
+    <td>创建 #91, #92, #93。Label &rarr; <code>plan-review</code></td>
+  </tr>
+  <tr>
+    <td>第 2 轮</td>
+    <td>#86 <code>harness:plan-review</code></td>
+    <td>&mdash;（等待人工）</td>
+    <td>人工审批通过，修改 label 为 <code>implementing</code></td>
+  </tr>
+  <tr>
+    <td>第 3 轮</td>
+    <td>#86 <code>implementing</code>，#91 <code>harness:new</code></td>
+    <td>Planner 规划 #91 (opus)</td>
+    <td>#91 是小需求，计划以 comment 形式写入，label &rarr; <code>implementing</code></td>
+  </tr>
+  <tr>
+    <td>第 4 轮</td>
+    <td>#91 <code>implementing</code>，依赖已满足</td>
+    <td>Generator 实现 #91 (sonnet)</td>
+    <td>代码已提交，#91 关闭</td>
+  </tr>
+  <tr>
+    <td>第 5 轮</td>
+    <td>#92 <code>harness:new</code>，depends_on [#91] &check;</td>
+    <td>Planner 规划 #92 (opus)</td>
+    <td>#92 已规划，label &rarr; <code>implementing</code></td>
+  </tr>
+  <tr>
+    <td>第 6 轮</td>
+    <td>#92 <code>implementing</code></td>
+    <td>Generator 实现 #92 (sonnet)</td>
+    <td>代码已提交，#92 关闭</td>
+  </tr>
+  <tr>
+    <td>第 7 轮</td>
+    <td>#93 就绪（依赖 #91, #92 已完成）</td>
+    <td>Planner &rarr; Generator 处理 #93</td>
+    <td>#93 完成。所有子 issue 关闭 &rarr; #86 label &rarr; <code>validating</code></td>
+  </tr>
+  <tr>
+    <td>第 8 轮</td>
+    <td>#86 <code>validating</code></td>
+    <td>Evaluator (sonnet)</td>
+    <td>Layer A：lint 通过、测试通过。Layer B：验收标准满足。&rarr; <code>human-review</code></td>
+  </tr>
+</table>
+
+</section>
+
+<!-- ============================================================ -->
+<!-- CANVAS RENDERING -->
+<!-- ============================================================ -->
+<script>
+// ---- Shared drawing helpers ----
+function drawBox(ctx, x, y, w, h, fill, stroke, text, textColor) {
+  ctx.fillStyle = fill;
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = 1.5;
+  roundRect(ctx, x, y, w, h, 6);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = textColor || '#e6edf3';
+  ctx.font = '13px -apple-system, sans-serif';
+  wrapText(ctx, text, x + w/2, y + h/2, w - 16);
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x+r, y);
+  ctx.lineTo(x+w-r, y); ctx.quadraticCurveTo(x+w, y, x+w, y+r);
+  ctx.lineTo(x+w, y+h-r); ctx.quadraticCurveTo(x+w, y+h, x+w-r, y+h);
+  ctx.lineTo(x+r, y+h); ctx.quadraticCurveTo(x, y+h, x, y+h-r);
+  ctx.lineTo(x, y+r); ctx.quadraticCurveTo(x, y, x+r, y);
+  ctx.closePath();
+}
+
+function drawArrow(ctx, x1, y1, x2, y2, color, label) {
+  ctx.strokeStyle = color || '#8b949e';
+  ctx.fillStyle = color || '#8b949e';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+  var angle = Math.atan2(y2-y1, x2-x1);
+  ctx.beginPath();
+  ctx.moveTo(x2, y2);
+  ctx.lineTo(x2 - 8*Math.cos(angle-0.4), y2 - 8*Math.sin(angle-0.4));
+  ctx.lineTo(x2 - 8*Math.cos(angle+0.4), y2 - 8*Math.sin(angle+0.4));
+  ctx.closePath();
+  ctx.fill();
+  if (label) {
+    ctx.fillStyle = '#8b949e';
+    ctx.font = '11px -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(label, (x1+x2)/2, (y1+y2)/2 - 6);
+  }
+}
+
+function wrapText(ctx, text, cx, cy, maxW) {
+  var lines = text.split('\n');
+  var lineH = 16;
+  var startY = cy - (lines.length - 1) * lineH / 2;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  lines.forEach(function(line, i) {
+    ctx.fillText(line, cx, startY + i * lineH);
+  });
+}
+
+// ---- 1. Architecture Overview ----
+(function() {
+  var c = document.getElementById('cvOverview');
+  var ctx = c.getContext('2d');
+  ctx.fillStyle = '#161b22'; ctx.fillRect(0,0,900,420);
+
+  // OpenClaw
+  drawBox(ctx, 30, 30, 140, 50, '#1c2128', '#d29922', 'OpenClaw\n(定时调度)', '#d29922');
+  // patrol.sh
+  drawBox(ctx, 250, 30, 140, 50, '#1c2128', '#58a6ff', 'patrol.sh\n(进程管理器)', '#58a6ff');
+  // Orchestration
+  drawBox(ctx, 500, 30, 160, 50, '#1c2128', '#8957e5', 'Orchestration\ncwd: work_dir', '#8957e5');
+  // queue
+  drawBox(ctx, 720, 30, 150, 50, '#1c2128', '#30363d', 'dispatch-\nqueue.json', '#8b949e');
+
+  drawArrow(ctx, 170, 55, 250, 55, '#d29922', '触发');
+  drawArrow(ctx, 390, 55, 500, 55, '#58a6ff', 'claude -p opus');
+  drawArrow(ctx, 660, 55, 720, 55, '#8957e5', '写入');
+
+  // Phase 2 dispatch
+  drawArrow(ctx, 320, 80, 320, 140, '#58a6ff', '读取队列');
+
+  // Sub-agents
+  drawBox(ctx, 60, 160, 180, 70, '#1c2128', '#8957e5', 'Planner\ncwd: 项目目录\n模型: opus', '#e6edf3');
+  drawBox(ctx, 280, 160, 180, 70, '#1c2128', '#3fb950', 'Generator\ncwd: worktree\n模型: sonnet', '#e6edf3');
+  drawBox(ctx, 500, 160, 180, 70, '#1c2128', '#f85149', 'Evaluator\ncwd: 项目目录\n模型: sonnet', '#e6edf3');
+
+  drawArrow(ctx, 300, 140, 150, 160, '#58a6ff');
+  drawArrow(ctx, 320, 140, 370, 160, '#58a6ff');
+  drawArrow(ctx, 340, 140, 590, 160, '#58a6ff');
+
+  // Outputs
+  drawBox(ctx, 60, 280, 180, 50, '#1c2128', '#30363d', '子 Issue\n+ 计划 Comment', '#8b949e');
+  drawBox(ctx, 280, 280, 180, 50, '#1c2128', '#30363d', 'Git Commits\n(特性分支)', '#8b949e');
+  drawBox(ctx, 500, 280, 180, 50, '#1c2128', '#30363d', '验收报告\n(Issue Comment)', '#8b949e');
+
+  drawArrow(ctx, 150, 230, 150, 280, '#8b949e');
+  drawArrow(ctx, 370, 230, 370, 280, '#8b949e');
+  drawArrow(ctx, 590, 230, 590, 280, '#8b949e');
+
+  // GitHub
+  drawBox(ctx, 250, 370, 400, 40, '#1c2128', '#58a6ff', 'GitHub Issues — 唯一状态源 (labels, comments, 子 issues)', '#58a6ff');
+  drawArrow(ctx, 150, 330, 350, 370, '#8b949e');
+  drawArrow(ctx, 370, 330, 420, 370, '#8b949e');
+  drawArrow(ctx, 590, 330, 500, 370, '#8b949e');
+})();
+
+// ---- 2. patrol.sh execution flow ----
+(function() {
+  var c = document.getElementById('cvPatrol');
+  var ctx = c.getContext('2d');
+  ctx.fillStyle = '#161b22'; ctx.fillRect(0,0,900,340);
+
+  var boxes = [
+    {x:20,  y:20, w:120, h:45, f:'#1c2128', s:'#d29922', t:'OpenClaw\n定时触发'},
+    {x:180, y:20, w:120, h:45, f:'#1c2128', s:'#58a6ff', t:'patrol.sh\n启动'},
+    {x:340, y:20, w:170, h:45, f:'#1c2128', s:'#8957e5', t:'阶段 1\nclaude -p orchestration'},
+    {x:560, y:20, w:140, h:45, f:'#1c2128', s:'#30363d', t:'queue.json\n已写入'},
+    {x:740, y:20, w:140, h:45, f:'#1c2128', s:'#58a6ff', t:'阶段 2\n读取队列'},
+  ];
+  boxes.forEach(function(b) { drawBox(ctx, b.x, b.y, b.w, b.h, b.f, b.s, b.t); });
+
+  drawArrow(ctx, 140, 42, 180, 42, '#d29922');
+  drawArrow(ctx, 300, 42, 340, 42, '#58a6ff');
+  drawArrow(ctx, 510, 42, 560, 42, '#8957e5');
+  drawArrow(ctx, 700, 42, 740, 42, '#30363d');
+
+  // Phase 2 fan-out
+  var y2 = 110;
+  drawArrow(ctx, 810, 65, 810, y2, '#58a6ff');
+
+  var agents = [
+    {x:40,  y:y2, w:250, h:40, f:'#1c2128', s:'#8957e5', t:'claude -p planner --issue 86 >> log'},
+    {x:330, y:y2, w:250, h:40, f:'#1c2128', s:'#3fb950', t:'claude -p generator --issue 91 >> log'},
+    {x:620, y:y2, w:250, h:40, f:'#1c2128', s:'#f85149', t:'claude -p evaluator --issue 85 >> log'},
+  ];
+  agents.forEach(function(b) { drawBox(ctx, b.x, b.y, b.w, b.h, b.f, b.s, b.t); });
+  drawArrow(ctx, 810, y2, 745, y2, '#58a6ff');
+  drawArrow(ctx, 810, y2, 455, y2, '#58a6ff');
+  drawArrow(ctx, 810, y2, 165, y2, '#58a6ff');
+
+  // Logs
+  var y3 = 200;
+  drawBox(ctx, 40, y3, 250, 35, '#1c2128', '#30363d', 'logs/planner-86-*.log', '#8b949e');
+  drawBox(ctx, 330, y3, 250, 35, '#1c2128', '#30363d', 'logs/generator-91-*.log', '#8b949e');
+  drawBox(ctx, 620, y3, 250, 35, '#1c2128', '#30363d', 'logs/evaluator-85-*.log', '#8b949e');
+
+  drawArrow(ctx, 165, y2+40, 165, y3, '#8b949e', 'tee');
+  drawArrow(ctx, 455, y2+40, 455, y3, '#8b949e', 'tee');
+  drawArrow(ctx, 745, y2+40, 745, y3, '#8b949e', 'tee');
+
+  // Archive
+  drawBox(ctx, 330, 270, 250, 35, '#1c2128', '#30363d', 'archive/queue-*.json', '#8b949e');
+  drawArrow(ctx, 630, 52, 630, 270, '#30363d');
+  ctx.fillStyle = '#8b949e'; ctx.font = '11px -apple-system, sans-serif';
+  ctx.textAlign = 'left'; ctx.fillText('完成后归档', 635, 170);
+})();
+
+// ---- 3. Recursive planner ----
+(function() {
+  var c = document.getElementById('cvRecursive');
+  var ctx = c.getContext('2d');
+  ctx.fillStyle = '#161b22'; ctx.fillRect(0,0,900,280);
+
+  drawBox(ctx, 30, 20, 180, 45, '#1c2128', '#58a6ff', 'Issue #86\n(大需求)', '#58a6ff');
+  drawArrow(ctx, 120, 65, 120, 100, '#8957e5', '规划');
+
+  drawBox(ctx, 30, 100, 120, 35, '#1c2128', '#30363d', '#91 (小需求)', '#e6edf3');
+  drawBox(ctx, 170, 100, 120, 35, '#1c2128', '#30363d', '#92 (大需求)', '#e6edf3');
+  drawBox(ctx, 310, 100, 120, 35, '#1c2128', '#30363d', '#93 (小需求)\n依赖: #91,#92', '#e6edf3');
+
+  // #91 flow
+  drawArrow(ctx, 90, 135, 90, 170, '#8957e5', '规划');
+  drawBox(ctx, 30, 170, 120, 30, '#1c2128', '#3fb950', '#91 评论计划', '#3fb950');
+  drawArrow(ctx, 90, 200, 90, 230, '#3fb950', '生成');
+  drawBox(ctx, 30, 230, 120, 30, '#1c2128', '#3fb950', '#91 完成', '#3fb950');
+
+  // #92 flow - recursive
+  drawArrow(ctx, 230, 135, 230, 170, '#8957e5', '规划（递归）');
+  drawBox(ctx, 170, 170, 50, 30, '#1c2128', '#d29922', '#94', '#d29922');
+  drawBox(ctx, 230, 170, 50, 30, '#1c2128', '#d29922', '#95', '#d29922');
+  ctx.fillStyle = '#8b949e'; ctx.font = '11px -apple-system, sans-serif'; ctx.textAlign = 'left';
+  ctx.fillText('子子 issue', 290, 188);
+
+  // #93 blocked then unblocked
+  drawArrow(ctx, 370, 135, 370, 170, '#8b949e');
+  ctx.fillStyle = '#8b949e'; ctx.fillText('等待 #91, #92 完成后解除阻塞', 390, 155);
+
+  // Legend
+  ctx.fillStyle = '#8b949e'; ctx.font = '11px -apple-system, sans-serif'; ctx.textAlign = 'left';
+  ctx.fillText('每个子 issue 独立经历 规划 → 生成 → 验收 循环', 500, 250);
+})();
+
+// ---- 4. State Machine ----
+(function() {
+  var c = document.getElementById('cvStateMachine');
+  var ctx = c.getContext('2d');
+  ctx.fillStyle = '#161b22'; ctx.fillRect(0,0,900,380);
+
+  var states = [
+    {x:30,  y:50,  w:100, h:35, t:'new',           s:'#3fb950'},
+    {x:170, y:50,  w:100, h:35, t:'planning',       s:'#1f6feb'},
+    {x:310, y:50,  w:110, h:35, t:'plan-review',    s:'#d29922'},
+    {x:460, y:50,  w:120, h:35, t:'implementing',   s:'#1f6feb'},
+    {x:620, y:50,  w:100, h:35, t:'validating',     s:'#f85149'},
+    {x:760, y:50,  w:120, h:35, t:'human-review',   s:'#d29922'},
+    {x:760, y:140, w:120, h:35, t:'done',           s:'#3fb950'},
+    {x:400, y:300, w:100, h:35, t:'blocked',        s:'#da3633'},
+  ];
+  states.forEach(function(s) {
+    drawBox(ctx, s.x, s.y, s.w, s.h, '#1c2128', s.s, s.t, s.s);
+  });
+
+  // Forward flow
+  drawArrow(ctx, 130, 67, 170, 67, '#3fb950');
+  drawArrow(ctx, 270, 67, 310, 67, '#1f6feb');
+  drawArrow(ctx, 420, 67, 460, 67, '#d29922');
+  drawArrow(ctx, 580, 67, 620, 67, '#1f6feb');
+  drawArrow(ctx, 720, 67, 760, 67, '#f85149');
+  drawArrow(ctx, 820, 85, 820, 140, '#d29922');
+
+  // Small task shortcut: new → implementing (skip plan-review)
+  ctx.setLineDash([4,4]);
+  ctx.strokeStyle = '#8b949e'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(80, 85); ctx.quadraticCurveTo(280, 140, 510, 85); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#8b949e'; ctx.font = '10px -apple-system, sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText('小需求（跳过审批）', 280, 128);
+
+  // Retry: validating → implementing
+  drawArrow(ctx, 650, 85, 520, 85, '#f85149', '失败（重试生成）');
+
+  // Re-plan: validating → planning
+  ctx.strokeStyle = '#d29922'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(670, 85); ctx.quadraticCurveTo(400, 200, 220, 85); ctx.stroke();
+  // arrowhead
+  ctx.fillStyle = '#d29922'; ctx.beginPath();
+  ctx.moveTo(220, 85); ctx.lineTo(228, 79); ctx.lineTo(228, 91); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#d29922'; ctx.font = '10px -apple-system, sans-serif';
+  ctx.fillText('失败（重新规划）', 430, 185);
+
+  // blocked
+  ctx.fillStyle = '#da3633'; ctx.font = '10px -apple-system, sans-serif';
+  ctx.fillText('任何阶段 → blocked（重试次数超限）', 450, 350);
+  ctx.setLineDash([3,3]);
+  ctx.strokeStyle = '#da3633'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(450, 300); ctx.lineTo(450, 270); ctx.stroke();
+  ctx.setLineDash([]);
+})();
+
+// ---- 5. Retry flow ----
+(function() {
+  var c = document.getElementById('cvRetry');
+  var ctx = c.getContext('2d');
+  ctx.fillStyle = '#161b22'; ctx.fillRect(0,0,900,300);
+
+  drawBox(ctx, 30, 30, 150, 40, '#1c2128', '#f85149', 'Evaluator FAIL', '#f85149');
+
+  // Branch 1
+  drawArrow(ctx, 180, 50, 260, 50, '#8b949e');
+  drawBox(ctx, 260, 30, 180, 40, '#1c2128', '#30363d', 'gen_attempts < 3?', '#e6edf3');
+  drawArrow(ctx, 440, 50, 520, 50, '#3fb950', 'yes');
+  drawBox(ctx, 520, 30, 180, 40, '#1c2128', '#3fb950', '→ implementing\n(重试 Generator)', '#3fb950');
+
+  // Branch 2
+  drawArrow(ctx, 350, 70, 350, 120, '#f85149', 'no');
+  drawBox(ctx, 260, 120, 180, 40, '#1c2128', '#30363d', 'planner_reattempts < 1?', '#e6edf3');
+  drawArrow(ctx, 440, 140, 520, 140, '#d29922', 'yes');
+  drawBox(ctx, 520, 120, 180, 40, '#1c2128', '#d29922', '→ planning\n(重新规划)', '#d29922');
+
+  // Branch 3
+  drawArrow(ctx, 350, 160, 350, 210, '#f85149', 'no');
+  drawBox(ctx, 260, 210, 180, 40, '#1c2128', '#da3633', '→ blocked\n(需人工介入)', '#da3633');
+})();
+
+// ---- 6. Example lifecycle ----
+(function() {
+  var c = document.getElementById('cvExample');
+  var ctx = c.getContext('2d');
+  ctx.fillStyle = '#161b22'; ctx.fillRect(0,0,900,520);
+
+  var rounds = [
+    {y:20,  label:'第 1 轮', desc:'Planner 分解 #86 → 子 issue #91, #92, #93', color:'#8957e5'},
+    {y:80,  label:'第 2 轮', desc:'人工审批通过（plan-review → implementing）', color:'#d29922'},
+    {y:140, label:'第 3 轮', desc:'Planner 规划 #91（小需求，仅写 comment）', color:'#8957e5'},
+    {y:200, label:'第 4 轮', desc:'Generator 实现 #91 → 已提交，已关闭', color:'#3fb950'},
+    {y:260, label:'第 5 轮', desc:'Planner 规划 #92（依赖已满足）', color:'#8957e5'},
+    {y:320, label:'第 6 轮', desc:'Generator 实现 #92 → 已提交，已关闭', color:'#3fb950'},
+    {y:380, label:'第 7 轮', desc:'#93 就绪 → Generator → 所有子 issue 完成 → validating', color:'#3fb950'},
+    {y:440, label:'第 8 轮', desc:'Evaluator：所有规则通过 → human-review', color:'#f85149'},
+  ];
+
+  rounds.forEach(function(r) {
+    // Round label
+    ctx.fillStyle = r.color;
+    ctx.font = 'bold 12px -apple-system, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(r.label, 30, r.y + 25);
+
+    // Description box
+    drawBox(ctx, 120, r.y, 750, 40, '#1c2128', r.color, r.desc, '#e6edf3');
+
+    // Connecting line
+    if (r.y < 440) {
+      ctx.strokeStyle = '#30363d'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(60, r.y + 40); ctx.lineTo(60, r.y + 60); ctx.stroke();
+    }
+  });
+})();
+</script>
+
+</div>
+</body>
+</html>
