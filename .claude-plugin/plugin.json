@@ -1,0 +1,8 @@
+{
+  "name": "claw-harness",
+  "version": "0.1.0",
+  "description": "Automated dev pipeline: GitHub Issue → Plan → Generate → Evaluate → PR",
+  "author": { "name": "shuzai" },
+  "license": "MIT",
+  "skills": ["./skills/"]
+}
