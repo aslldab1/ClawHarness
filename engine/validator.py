@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from engine.models import ValidationReport
-from engine.rule_executor import LLMCallback, execute_rule
+from engine.rule_executor import execute_rule
 from engine.rule_loader import load_rules_from_dirs
 
 
@@ -12,8 +12,7 @@ def run_validation(
     *,
     rules_dirs: list[Path | str],
     diff_text: str = "",
-    llm_callback: LLMCallback | None = None,
-    timeout: int = 120,
+    cwd: str | None = None,
 ) -> ValidationReport:
     """Load rules from directories and execute them in layer order (L1->L2->L3).
 
@@ -25,9 +24,8 @@ def run_validation(
     for rule in rules:
         result = execute_rule(
             rule,
-            diff_text=diff_text,
-            llm_callback=llm_callback,
-            timeout=timeout,
+            diff=diff_text,
+            cwd=cwd,
         )
         results.append(result)
 

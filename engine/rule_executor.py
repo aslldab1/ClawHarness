@@ -1,159 +1,211 @@
-"""Execute validation rules: command, grep, llm types."""
+"""Execute validation rules: command, grep, and llm types."""
 
 from __future__ import annotations
 
 import re
 import subprocess
-import time
-from typing import Callable, Optional, Tuple
 
 from engine.models import RuleDefinition, RuleResult
 
-LLMCallback = Callable[[str, Optional[str]], Tuple[bool, str]]
+_TIMEOUT_SECONDS = 300
 
 
-def execute_command_rule(
-    rule: RuleDefinition, *, timeout: int = 120
-) -> RuleResult:
-    start = time.monotonic()
+# ── LLM helper ───────────────────────────────────────────────────────────────
+
+
+def _call_llm(prompt: str) -> str:
+    """Thin wrapper around `claude -p` — easy to mock in tests."""
+    proc = subprocess.run(
+        ["claude", "-p", prompt],
+        capture_output=True,
+        text=True,
+        timeout=_TIMEOUT_SECONDS,
+    )
+    return proc.stdout.strip()
+
+
+# ── internal handlers ─────────────────────────────────────────────────────────
+
+
+def _execute_command(rule: RuleDefinition, *, cwd: str | None = None) -> RuleResult:
+    """Run rule.command via subprocess.run(shell=True)."""
     try:
         proc = subprocess.run(
             rule.command,
             shell=True,
             capture_output=True,
             text=True,
-            timeout=timeout,
+            timeout=_TIMEOUT_SECONDS,
+            cwd=cwd,
         )
     except subprocess.TimeoutExpired:
         return RuleResult(
             rule_id=rule.id,
             rule_name=rule.name,
             layer=rule.layer,
-            passed=False,
             severity=rule.severity,
-            message=f"Timeout after {timeout}s",
-            duration_s=time.monotonic() - start,
+            passed=False,
+            message=f"Timeout after {_TIMEOUT_SECONDS}s",
         )
-    duration = time.monotonic() - start
-    output = proc.stdout + proc.stderr
+
     if proc.returncode != 0:
-        msg = rule.fail_message or f"Exit code {proc.returncode}: {output[:500]}"
+        message = rule.fail_message or "Failed"
         return RuleResult(
             rule_id=rule.id,
             rule_name=rule.name,
             layer=rule.layer,
-            passed=False,
             severity=rule.severity,
-            message=msg,
-            duration_s=duration,
+            passed=False,
+            message=message,
+            details=proc.stdout if proc.stdout else None,
         )
-    if rule.pass_pattern and rule.pass_pattern not in output:
-        msg = rule.fail_message or f"Pattern '{rule.pass_pattern}' not found in output"
+
+    if rule.pass_pattern and not re.search(rule.pass_pattern, proc.stdout):
+        message = rule.fail_message or "Failed"
         return RuleResult(
             rule_id=rule.id,
             rule_name=rule.name,
             layer=rule.layer,
-            passed=False,
             severity=rule.severity,
-            message=msg,
-            duration_s=duration,
+            passed=False,
+            message=message,
+            details=proc.stdout if proc.stdout else None,
         )
+
     return RuleResult(
         rule_id=rule.id,
         rule_name=rule.name,
         layer=rule.layer,
-        passed=True,
         severity=rule.severity,
-        duration_s=duration,
+        passed=True,
+        message="Passed",
     )
 
 
-def execute_grep_rule(
-    rule: RuleDefinition, *, diff_text: str = ""
-) -> RuleResult:
-    start = time.monotonic()
-    if not diff_text:
-        return RuleResult(
-            rule_id=rule.id,
-            rule_name=rule.name,
-            layer=rule.layer,
-            passed=True,
-            severity=rule.severity,
-            duration_s=time.monotonic() - start,
+def _execute_grep(rule: RuleDefinition, *, cwd: str | None = None) -> RuleResult:
+    """Run grep -rn -E <pattern> <target>; match found = FAIL (prohibited pattern)."""
+    target = rule.target or "."
+    pattern = rule.pattern or ""
+
+    try:
+        proc = subprocess.run(
+            ["grep", "-rn", "-E", pattern, target],
+            capture_output=True,
+            text=True,
+            timeout=_TIMEOUT_SECONDS,
+            cwd=cwd,
         )
-    match = re.search(rule.pattern or "", diff_text)
-    duration = time.monotonic() - start
-    if match:
+    except subprocess.TimeoutExpired:
         return RuleResult(
             rule_id=rule.id,
             rule_name=rule.name,
             layer=rule.layer,
+            severity=rule.severity,
             passed=False,
-            severity=rule.severity,
-            message=f"Pattern matched: {match.group()!r}",
-            duration_s=duration,
+            message=f"Timeout after {_TIMEOUT_SECONDS}s",
         )
+
+    if proc.returncode == 0:
+        # match found — prohibited pattern detected → FAIL
+        raw_details = proc.stdout
+        details = raw_details[:500] if raw_details else None
+        return RuleResult(
+            rule_id=rule.id,
+            rule_name=rule.name,
+            layer=rule.layer,
+            severity=rule.severity,
+            passed=False,
+            message=rule.fail_message or "Failed",
+            details=details,
+        )
+
+    # returncode 1 → no match → PASS
     return RuleResult(
         rule_id=rule.id,
         rule_name=rule.name,
         layer=rule.layer,
-        passed=True,
         severity=rule.severity,
-        duration_s=duration,
+        passed=True,
+        message="Passed",
     )
 
 
-def execute_llm_rule(
-    rule: RuleDefinition,
-    *,
-    llm_callback: LLMCallback | None = None,
-    diff_text: str = "",
-) -> RuleResult:
-    start = time.monotonic()
-    if llm_callback is None:
+def _execute_llm(rule: RuleDefinition, *, diff: str | None = None) -> RuleResult:
+    """Call _call_llm with a built prompt; PASS if response starts with 'PASS'."""
+    parts: list[str] = []
+
+    if rule.prompt:
+        parts.append(rule.prompt)
+
+    if diff:
+        parts.append(f"\n\nDiff:\n{diff}")
+
+    if rule.pass_criteria:
+        parts.append(f"\n\nPass criteria: {rule.pass_criteria}")
+
+    if rule.fail_criteria:
+        parts.append(f"\nFail criteria: {rule.fail_criteria}")
+
+    parts.append(
+        '\n\nRespond with "PASS <reason>" if passing, or "FAIL <reason>" if failing.'
+    )
+
+    full_prompt = "".join(parts)
+
+    try:
+        response = _call_llm(full_prompt)
+    except subprocess.TimeoutExpired:
         return RuleResult(
             rule_id=rule.id,
             rule_name=rule.name,
             layer=rule.layer,
-            passed=True,
             severity=rule.severity,
-            message="Skipped: no LLM callback configured",
-            duration_s=time.monotonic() - start,
+            passed=False,
+            message=f"LLM timeout after {_TIMEOUT_SECONDS}s",
         )
-    prompt = rule.prompt or ""
-    passed, message = llm_callback(prompt, rule.context)
+    except FileNotFoundError:
+        return RuleResult(
+            rule_id=rule.id,
+            rule_name=rule.name,
+            layer=rule.layer,
+            severity=rule.severity,
+            passed=False,
+            message="LLM executable not found (claude)",
+        )
+
+    passed = response.startswith("PASS")
     return RuleResult(
         rule_id=rule.id,
         rule_name=rule.name,
         layer=rule.layer,
+        severity=rule.severity,
         passed=passed,
-        severity=rule.severity,
-        message=message,
-        duration_s=time.monotonic() - start,
+        message=response if response else ("Passed" if passed else "Failed"),
     )
+
+
+# ── public API ────────────────────────────────────────────────────────────────
 
 
 def execute_rule(
     rule: RuleDefinition,
     *,
-    diff_text: str = "",
-    llm_callback: LLMCallback | None = None,
-    timeout: int = 120,
+    diff: str | None = None,
+    cwd: str | None = None,
 ) -> RuleResult:
-    if rule.type == "command":
-        return execute_command_rule(rule, timeout=timeout)
-    elif rule.type == "grep":
-        return execute_grep_rule(rule, diff_text=diff_text)
-    elif rule.type == "llm":
-        return execute_llm_rule(
-            rule, llm_callback=llm_callback, diff_text=diff_text
-        )
+    """Dispatch to the appropriate executor based on rule.rule_type."""
+    if rule.rule_type == "command":
+        return _execute_command(rule, cwd=cwd)
+    elif rule.rule_type == "grep":
+        return _execute_grep(rule, cwd=cwd)
+    elif rule.rule_type == "llm":
+        return _execute_llm(rule, diff=diff)
     else:
         return RuleResult(
             rule_id=rule.id,
             rule_name=rule.name,
             layer=rule.layer,
-            passed=False,
             severity=rule.severity,
-            message=f"Unknown rule type: {rule.type}",
+            passed=False,
+            message=f"Unknown rule type: {rule.rule_type}",
         )
