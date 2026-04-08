@@ -33,13 +33,16 @@ fi
 
 TS=$(date +%s)
 
+# ---- Deploy config to work-dir (插件交付物 copy 到运行时目录) ----
+cp "$HARNESS_DIR/config/orchestration-claude.md" "$WORK_DIR/CLAUDE.md"
+
 # ---- Phase 1: Orchestration ----
 ORCH_SKILL="$HARNESS_DIR/skills/orchestration/SKILL.md"
 ORCH_LOG="$WORK_DIR/logs/orchestration-$TS.log"
 
 echo "[patrol] Phase 1: Orchestration ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
 
-# Orchestration 在隔离的 work-dir 中运行，通过 --add-dir 访问项目
+# Orchestration 在隔离的 work-dir 中运行，CLAUDE.md 已 copy 到位
 (cd "$WORK_DIR" && claude -p "$(cat "$ORCH_SKILL")
 
 repo: $REPO

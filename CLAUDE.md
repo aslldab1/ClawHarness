@@ -20,6 +20,7 @@ ClawHarness 是一个 Claude Code 插件，自动化 GitHub Issue 到 PR 的完�
 | `.claude-plugin/` | 插件清单 |
 | `skills/` | 4 个 Skill 定义（orchestration、planner、generator、evaluator） |
 | `scripts/` | patrol.sh 入口脚本 |
+| `config/` | 运行时配置（Orchestration CLAUDE.md 等），patrol.sh 自动 copy 到 work-dir |
 | `engine/` | Python 工具库（github_client、models、rule_loader、rule_executor、validator） |
 | `rules/` | 验收规则 YAML（L1/L2/L3） |
 | `tests/` | 单元测试 |
