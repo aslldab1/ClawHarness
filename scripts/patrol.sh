@@ -21,10 +21,12 @@ done
 
 mkdir -p "$WORK_DIR/logs" "$WORK_DIR/archive" "$WORK_DIR/worktrees"
 
-# ---- File Lock (防止重复执行) ----
-LOCKFILE="$WORK_DIR/.patrol.lock"
-exec 200>"$LOCKFILE"
-if ! flock -n 200; then
+# ---- File Lock (防止重复执行, 兼容 macOS/Linux) ----
+LOCKDIR="$WORK_DIR/.patrol.lock"
+cleanup_lock() { rmdir "$LOCKDIR" 2>/dev/null || true; }
+trap cleanup_lock EXIT
+
+if ! mkdir "$LOCKDIR" 2>/dev/null; then
   echo "[patrol] Another patrol instance is running in $WORK_DIR, exiting."
   exit 0
 fi
@@ -37,14 +39,15 @@ ORCH_LOG="$WORK_DIR/logs/orchestration-$TS.log"
 
 echo "[patrol] Phase 1: Orchestration ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
 
-claude -p "$(cat "$ORCH_SKILL")
+# Orchestration 在隔离的 work-dir 中运行，通过 --add-dir 访问项目
+(cd "$WORK_DIR" && claude -p "$(cat "$ORCH_SKILL")
 
 repo: $REPO
 project_dir: $PROJECT_DIR
 work_dir: $WORK_DIR" \
   --model opus \
   --output-format stream-json \
-  | tee "$ORCH_LOG"
+  ) | tee "$ORCH_LOG"
 
 QUEUE="$WORK_DIR/dispatch-queue.json"
 if [[ ! -f "$QUEUE" ]] || [[ "$(jq length "$QUEUE" 2>/dev/null)" == "0" ]]; then
@@ -73,14 +76,13 @@ jq -c '.[]' "$QUEUE" | while read -r entry; do
 
   case $SKILL in
     planner)
-      claude -p "$(cat "$SKILL_FILE")
+      (cd "$PROJECT_DIR" && claude -p "$(cat "$SKILL_FILE")
 
 repo: $REPO
 issue: $ISSUE" \
         --model "$MODEL" \
-        --cwd "$PROJECT_DIR" \
         --output-format stream-json \
-        | tee "$LOG" || echo "[patrol] WARNING: planner exited non-zero for #$ISSUE"
+        ) | tee "$LOG" || echo "[patrol] WARNING: planner exited non-zero for #$ISSUE"
       ;;
 
     generator)
@@ -89,29 +91,27 @@ issue: $ISSUE" \
         git -C "$PROJECT_DIR" worktree add "$WT_DIR" "$BRANCH" 2>/dev/null \
           || git -C "$PROJECT_DIR" worktree add -b "$BRANCH" "$WT_DIR"
       fi
-      claude -p "$(cat "$SKILL_FILE")
+      (cd "$WT_DIR" && claude -p "$(cat "$SKILL_FILE")
 
 repo: $REPO
 issue: ${CHILD:-$ISSUE}" \
         --model "$MODEL" \
-        --cwd "$WT_DIR" \
         --output-format stream-json \
-        | tee "$LOG" || echo "[patrol] WARNING: generator exited non-zero for #${CHILD:-$ISSUE}"
+        ) | tee "$LOG" || echo "[patrol] WARNING: generator exited non-zero for #${CHILD:-$ISSUE}"
       ;;
 
     evaluator)
       WT_DIR="$WORK_DIR/worktrees/issue-${CHILD}"
       CWD="${WT_DIR:-$PROJECT_DIR}"
       [[ ! -d "$CWD" ]] && CWD="$PROJECT_DIR"
-      claude -p "$(cat "$SKILL_FILE")
+      (cd "$CWD" && claude -p "$(cat "$SKILL_FILE")
 
 repo: $REPO
 issue: $ISSUE
 branch: $BRANCH" \
         --model "$MODEL" \
-        --cwd "$CWD" \
         --output-format stream-json \
-        | tee "$LOG" || echo "[patrol] WARNING: evaluator exited non-zero for #$ISSUE"
+        ) | tee "$LOG" || echo "[patrol] WARNING: evaluator exited non-zero for #$ISSUE"
       ;;
 
     *)

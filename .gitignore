@@ -10,3 +10,4 @@ htmlcov/
 .harness/issues/
 .env
 .venv/
+workspace/
