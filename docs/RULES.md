@@ -197,4 +197,4 @@ For command-type rules, you can also run the command directly to check its behav
 
 ### What order are rules executed in?
 
-Rules are executed in layer order: L1 first, then L2, then L3. Within a layer, execution order is alphabetical by file name. If any `required` rule in L1 fails, L2 and L3 may be skipped (fail-fast behavior).
+Rules are executed in layer order: L1 first, then L2, then L3. Within a layer, execution order is alphabetical by file name. All layers are always executed regardless of failures — the report shows all results.
