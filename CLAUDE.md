@@ -2,26 +2,28 @@
 
 ## 项目定位
 
-ClawHarness 是一个独立的自动化开发流程框架。OpenClaw 做调度中心，GitHub Actions 做 CI/E2E，Claude Code 和 Codex 做实现。
+ClawHarness 是一个 Claude Code 插件，自动化 GitHub Issue 到 PR 的完整流水线。OpenClaw 做调度中心，GitHub Actions 做 CI/E2E，Claude Code 做实现。
 
 ## 架构核心
 
 - **状态机**: Issue label 驱动，7 个状态 (new → planning → plan-review → implementing → validating → human-review → done + blocked)
-- **调度**: OpenClaw cron 每 5 分钟轮询，幂等 dispatch
-- **执行**: Claude Code (高风险/架构) + Codex (低风险/批量)
-- **验收**: L1-CI + L2-E2E + L3-LLM 三层管线
-- **容错**: progress.json 检查点 + lock 机制 + 心跳 + 断点续跑
+- **调度**: OpenClaw cron 每 5 分钟触发 patrol.sh，两阶段派发
+- **执行**: 4 个独立 Skill（orchestration、planner、generator、evaluator），每个运行在独立 `claude -p` 会话
+- **验收**: Layer A（项目级 YAML 规则）+ Layer B（任务级验收标准）
+- **容错**: flock 文件锁防重复 + 状态修复机制 + 30 分钟超时检测 + 分层重试
+- **防重复**: patrol.sh 使用 flock 确保同一 work-dir 只有一个实例；每个 Skill 第一步切换 label 缩小竞态窗口
 
 ## 目录结构
 
 | 目录 | 职责 |
 |------|------|
-| `engine/` | 核心引擎：状态机、规则引擎、路由、执行器、通知 |
-| `rules/` | 内置通用验收规则 (YAML) |
-| `prompts/` | Agent 角色 prompt 模板 |
-| `skills/` | OpenClaw Skill 定义 |
+| `.claude-plugin/` | 插件清单 |
+| `skills/` | 4 个 Skill 定义（orchestration、planner、generator、evaluator） |
+| `scripts/` | patrol.sh 入口脚本 |
+| `engine/` | Python 工具库（github_client、models、rule_loader、rule_executor、validator） |
+| `rules/` | 验收规则 YAML（L1/L2/L3） |
 | `tests/` | 单元测试 |
-| `docs/` | 文档 |
+| `docs/` | 设计文档（HTML） |
 
 ## 规则扩展规范
 
@@ -39,17 +41,15 @@ ClawHarness 是一个独立的自动化开发流程框架。OpenClaw 做调度�
 - `recommended`: FAIL 不阻塞，报告标 WARN
 - `info`: 仅展示，不影响结论
 
-详见 `docs/RULES.md`。
-
 ## 开发原则
 
 1. **所有 engine/ 代码必须有对应测试** — 覆盖率 >= 80%
-2. **GitHub Issue 是唯一的状态 source of truth** — label + issue comment 中的 harness meta 驱动状态机
+2. **GitHub Issue 是唯一的状态 source of truth** — label、comment、子 issue
 3. **规则不硬编码** — 所有验收逻辑通过 YAML 规则文件定义
-4. **幂等性** — Orchestration 同一状态重复调用不会产生副作用
-5. **修改 OpenClaw 配置前必须与用户确认** — 包括但不限于 cron 调度、skill 定义、dispatch 规则、OpenClaw 服务配置等任何涉及 OpenClaw 的变更，必须先向用户说明变更内容和原因，得到明确确认后再执行
-6. **每次更新代码后必须执行 /everything-claude-code:update-docs** — 确保文档与代码保持同步
-7. **设计文档使用 HTML 格式** — 通过 Canvas 画图确保可读性，存放在 `docs/` 目录下
+4. **幂等性** — 相同状态 + 相同输入 = 相同决策
+5. **修改 OpenClaw 配置前必须与用户确认**
+6. **每次更新代码后必须执行 /everything-claude-code:update-docs**
+7. **设计文档使用 HTML 格式** — 通过 Canvas 画图确保可读性
 
 ## 命令
 
@@ -62,17 +62,7 @@ ruff check engine/ tests/
 
 # 加载并验证规则
 python3 -c "from engine.rule_loader import load_rules; print(load_rules('rules/'))"
-```
 
-## CLI 命令
-
-```bash
-# 初始化项目
-harness init --repo owner/repo --project-dir .
-
-# 巡检一轮（cron 调用）
-harness patrol --config .harness/config.yaml
-
-# 手动验证
-harness validate --rules-dirs rules/,.harness/rules/
+# 运行 patrol（OpenClaw 调用）
+scripts/patrol.sh --repo owner/repo --project-dir /path/to/project --work-dir /tmp/harness/project
 ```
