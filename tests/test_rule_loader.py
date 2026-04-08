@@ -27,7 +27,10 @@ class TestLoadRules:
         assert len(rules) == 3
 
     def test_skips_underscore_files(self, tmp_rules_dir):
-        schema = {"id": "schema-rule", "layer": "L1", "name": "Schema", "type": "command", "command": "echo ok"}
+        schema = {
+            "id": "schema-rule", "layer": "L1", "name": "Schema",
+            "type": "command", "command": "echo ok",
+        }
         (tmp_rules_dir / "L1-ci" / "_schema.yaml").write_text(yaml.dump(schema))
         rules = load_rules(tmp_rules_dir)
         ids = {r.id for r in rules}

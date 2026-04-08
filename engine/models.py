@@ -113,7 +113,8 @@ class ValidationReport:
         lines: list[str] = [
             "## Validation Report",
             "",
-            f"**Overall: {overall}** | Total: {self.total} | Failed: {self.failed} | Warnings: {self.warnings}",
+            f"**Overall: {overall}**"
+            f" | Total: {self.total} | Failed: {self.failed} | Warnings: {self.warnings}",
             "",
         ]
 

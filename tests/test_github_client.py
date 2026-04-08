@@ -183,7 +183,10 @@ class TestGitHubClientRemoveLabel:
 class TestGitHubClientTransitionLabel:
     def test_transition_label_calls_remove_then_add(self):
         client = GitHubClient(repo="owner/repo")
-        with patch.object(client, "remove_label") as mock_remove, patch.object(client, "add_label") as mock_add:
+        with (
+            patch.object(client, "remove_label") as mock_remove,
+            patch.object(client, "add_label") as mock_add,
+        ):
             client.transition_label(5, from_label="harness:new", to_label="harness:planning")
         mock_remove.assert_called_once_with(5, "harness:new")
         mock_add.assert_called_once_with(5, "harness:planning")

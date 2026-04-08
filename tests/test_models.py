@@ -181,8 +181,16 @@ class TestValidationReport:
     def test_all_pass(self):
         report = ValidationReport(
             results=[
-                RuleResult(rule_id="r1", rule_name="Lint", layer="L1", severity="required", passed=True, message="ok"),
-                RuleResult(rule_id="r2", rule_name="Tests", layer="L2", severity="required", passed=True, message="ok"),
+                RuleResult(
+                    rule_id="r1", rule_name="Lint",
+                    layer="L1", severity="required",
+                    passed=True, message="ok",
+                ),
+                RuleResult(
+                    rule_id="r2", rule_name="Tests",
+                    layer="L2", severity="required",
+                    passed=True, message="ok",
+                ),
             ]
         )
         assert report.passed is True
@@ -193,8 +201,16 @@ class TestValidationReport:
     def test_required_fail_blocks(self):
         report = ValidationReport(
             results=[
-                RuleResult(rule_id="r1", rule_name="Lint", layer="L1", severity="required", passed=True, message="ok"),
-                RuleResult(rule_id="r2", rule_name="Tests", layer="L2", severity="required", passed=False, message="fail"),
+                RuleResult(
+                    rule_id="r1", rule_name="Lint",
+                    layer="L1", severity="required",
+                    passed=True, message="ok",
+                ),
+                RuleResult(
+                    rule_id="r2", rule_name="Tests",
+                    layer="L2", severity="required",
+                    passed=False, message="fail",
+                ),
             ]
         )
         assert report.passed is False
@@ -204,8 +220,16 @@ class TestValidationReport:
     def test_recommended_fail_does_not_block(self):
         report = ValidationReport(
             results=[
-                RuleResult(rule_id="r1", rule_name="Lint", layer="L1", severity="required", passed=True, message="ok"),
-                RuleResult(rule_id="r2", rule_name="Style", layer="L2", severity="recommended", passed=False, message="warn"),
+                RuleResult(
+                    rule_id="r1", rule_name="Lint",
+                    layer="L1", severity="required",
+                    passed=True, message="ok",
+                ),
+                RuleResult(
+                    rule_id="r2", rule_name="Style",
+                    layer="L2", severity="recommended",
+                    passed=False, message="warn",
+                ),
             ]
         )
         assert report.passed is True
@@ -215,8 +239,16 @@ class TestValidationReport:
     def test_info_fail_does_not_block(self):
         report = ValidationReport(
             results=[
-                RuleResult(rule_id="r1", rule_name="Lint", layer="L1", severity="required", passed=True, message="ok"),
-                RuleResult(rule_id="r2", rule_name="Info", layer="L3", severity="info", passed=False, message="fyi"),
+                RuleResult(
+                    rule_id="r1", rule_name="Lint",
+                    layer="L1", severity="required",
+                    passed=True, message="ok",
+                ),
+                RuleResult(
+                    rule_id="r2", rule_name="Info",
+                    layer="L3", severity="info",
+                    passed=False, message="fyi",
+                ),
             ]
         )
         assert report.passed is True
@@ -224,9 +256,21 @@ class TestValidationReport:
     def test_total_count(self):
         report = ValidationReport(
             results=[
-                RuleResult(rule_id="r1", rule_name="R1", layer="L1", severity="required", passed=True, message="ok"),
-                RuleResult(rule_id="r2", rule_name="R2", layer="L2", severity="recommended", passed=False, message="warn"),
-                RuleResult(rule_id="r3", rule_name="R3", layer="L3", severity="info", passed=True, message="ok"),
+                RuleResult(
+                    rule_id="r1", rule_name="R1",
+                    layer="L1", severity="required",
+                    passed=True, message="ok",
+                ),
+                RuleResult(
+                    rule_id="r2", rule_name="R2",
+                    layer="L2", severity="recommended",
+                    passed=False, message="warn",
+                ),
+                RuleResult(
+                    rule_id="r3", rule_name="R3",
+                    layer="L3", severity="info",
+                    passed=True, message="ok",
+                ),
             ]
         )
         assert report.total == 3
@@ -235,8 +279,16 @@ class TestValidationReport:
     def test_to_markdown_contains_rule_names(self):
         report = ValidationReport(
             results=[
-                RuleResult(rule_id="lint", rule_name="Lint Check", layer="L1", severity="required", passed=True, message="passed"),
-                RuleResult(rule_id="tests", rule_name="Test Run", layer="L2", severity="required", passed=False, message="5 failures"),
+                RuleResult(
+                    rule_id="lint", rule_name="Lint Check",
+                    layer="L1", severity="required",
+                    passed=True, message="passed",
+                ),
+                RuleResult(
+                    rule_id="tests", rule_name="Test Run",
+                    layer="L2", severity="required",
+                    passed=False, message="5 failures",
+                ),
             ]
         )
         md = report.to_markdown()
@@ -246,8 +298,16 @@ class TestValidationReport:
     def test_to_markdown_has_layer_sections(self):
         report = ValidationReport(
             results=[
-                RuleResult(rule_id="r1", rule_name="Lint", layer="L1", severity="required", passed=True, message="ok"),
-                RuleResult(rule_id="r2", rule_name="E2E", layer="L2", severity="required", passed=True, message="ok"),
+                RuleResult(
+                    rule_id="r1", rule_name="Lint",
+                    layer="L1", severity="required",
+                    passed=True, message="ok",
+                ),
+                RuleResult(
+                    rule_id="r2", rule_name="E2E",
+                    layer="L2", severity="required",
+                    passed=True, message="ok",
+                ),
             ]
         )
         md = report.to_markdown()
@@ -257,8 +317,16 @@ class TestValidationReport:
     def test_to_markdown_shows_pass_fail_status(self):
         report = ValidationReport(
             results=[
-                RuleResult(rule_id="r1", rule_name="Lint", layer="L1", severity="required", passed=True, message="ok"),
-                RuleResult(rule_id="r2", rule_name="Tests", layer="L2", severity="required", passed=False, message="fail"),
+                RuleResult(
+                    rule_id="r1", rule_name="Lint",
+                    layer="L1", severity="required",
+                    passed=True, message="ok",
+                ),
+                RuleResult(
+                    rule_id="r2", rule_name="Tests",
+                    layer="L2", severity="required",
+                    passed=False, message="fail",
+                ),
             ]
         )
         md = report.to_markdown()

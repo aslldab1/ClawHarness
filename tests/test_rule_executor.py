@@ -5,11 +5,8 @@ from __future__ import annotations
 import subprocess
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 from engine.models import RuleDefinition
 from engine.rule_executor import execute_rule
-
 
 # ── helpers ─────────────────────────────────────────────────────────────────
 
@@ -225,14 +222,8 @@ class TestLlmRule:
 
 class TestUnknownRuleType:
     def test_unknown_type_returns_fail(self):
-        # Bypass from_dict validation by constructing directly with a known type
-        # then monkey-patch rule_type
-        rule = _make_rule(type="command", command="echo x")
-        # Use object.__setattr__ since RuleDefinition is frozen
-        import dataclasses
-        bad_rule = dataclasses.replace(rule)
         # We test via execute_rule internal dispatch by sneaking in an unknown type
-        # The simplest approach: patch rule.rule_type
+        # Use MagicMock to bypass frozen dataclass and inject unknown rule_type
         mock_rule = MagicMock(spec=RuleDefinition)
         mock_rule.rule_type = "unknown_type"
         mock_rule.id = "R-BAD"
