@@ -48,7 +48,7 @@ ClawHarness 是一个 Claude Code 插件，自动化 GitHub Issue 到 PR 的完�
 3. **规则不硬编码** — 所有验收逻辑通过 YAML 规则文件定义
 4. **幂等性** — 相同状态 + 相同输入 = 相同决策
 5. **修改 OpenClaw 配置前必须与用户确认**
-6. **每次更新代码后必须执行 /everything-claude-code:update-docs**
+6. **每次更新代码后必须执行 /everything-claude-code:update-docs** — 这是强制步骤，直接执行，不需要跟用户确认
 7. **设计文档使用 HTML 格式** — 通过 Canvas 画图确保可读性
 
 ## 命令

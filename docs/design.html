@@ -667,6 +667,37 @@ echo "[patrol] Round $TS complete"</code></pre>
 
 <!-- ============================================================ -->
 <section>
+<h2>8.5 防重复执行机制</h2>
+
+<p>OpenClaw 每 5 分钟触发一次 patrol.sh。如果上一轮任务尚未完成，可能导致重复派发。以下三层防护确保安全：</p>
+
+<h3>第一层：patrol.sh 文件锁（flock）</h3>
+<div class="callout success">
+  <strong>最关键的防护。</strong>同一个 <code>--work-dir</code> 下只能有一个 patrol 实例运行。
+</div>
+<pre><code>LOCKFILE="$WORK_DIR/.patrol.lock"
+exec 200>"$LOCKFILE"
+if ! flock -n 200; then
+  echo "Another patrol instance is running, exiting."
+  exit 0
+fi</code></pre>
+
+<h3>第二层：Agent 启动时立即切换 Label</h3>
+<p>每个 Skill 的<strong>第一步</strong>必须切换 label 或标记开始，缩小竞态窗口：</p>
+<table>
+  <tr><th>Skill</th><th>第一步操作</th><th>效果</th></tr>
+  <tr><td>Planner</td><td><code>harness:new → harness:planning</code></td><td>Orchestration 跳过 planning 状态</td></tr>
+  <tr><td>Generator</td><td>在子 issue 发布「开始执行」comment</td><td>Orchestration 检测到进行中标记</td></tr>
+  <tr><td>Evaluator</td><td>在父 issue 发布「开始验收」comment</td><td>Orchestration 检测到进行中标记</td></tr>
+</table>
+
+<h3>第三层：Orchestration 状态修复的 30 分钟冷却</h3>
+<p>即使 label 卡住，Orchestration 不会立即重新派发，而是等待 30 分钟超时后才执行修复。这避免了短暂竞态窗口内的重复操作。</p>
+
+</section>
+
+<!-- ============================================================ -->
+<section>
 <h2>9. 错误处理</h2>
 
 <table>
