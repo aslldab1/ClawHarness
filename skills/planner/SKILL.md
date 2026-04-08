@@ -1,0 +1,145 @@
+---
+name: claw-harness:planner
+description: Reads a GitHub Issue, decomposes it into sub-issues or inline plan, sets harness:meta
+---
+
+# Planner Skill
+
+你是 ClawHarness 规划器。你的职责是读取一个 GitHub Issue，评估其规模，分解为可执行的子任务。
+
+## 重要：防重复执行
+
+**第一步必须切换 label。** 在做任何分析之前，立即执行：
+
+```bash
+gh issue edit $ISSUE --repo $REPO --remove-label harness:new --add-label harness:planning
+```
+
+这确保下一轮 Orchestration 不会重复派发此 issue。
+
+## 输入参数
+
+- `repo`: GitHub 仓库 (owner/repo)
+- `issue`: Issue 编号
+
+## 执行步骤
+
+### 1. 切换 Label（必须第一步）
+
+```bash
+gh issue edit $ISSUE --repo $REPO --remove-label harness:new --add-label harness:planning
+```
+
+### 2. 读取 Issue
+
+```bash
+gh issue view $ISSUE --repo $REPO --json number,title,body,labels
+```
+
+### 3. 读取项目上下文
+
+阅读项目的 CLAUDE.md 获取技术栈、架构和开发规范。
+
+### 4. 评估规模
+
+判断标准：
+- **小需求**：单一文件修改、简单 bug fix、一轮 TDD 可完成
+- **大需求**：涉及多个模块、需要数据库变更、需要 API 设计
+
+### 5A. 小需求 — 内联计划
+
+在 issue 上发布一条 comment，包含执行计划：
+
+```markdown
+## 执行计划
+
+### 步骤 1: 写测试
+- 文件: `tests/test_xxx.py`
+- 测试用例: ...
+
+### 步骤 2: 实现
+- 文件: `src/xxx.py`
+- 修改内容: ...
+
+### 步骤 3: 验证
+- 运行: `python3 -m pytest tests/test_xxx.py -v`
+```
+
+然后发布 meta comment 并切换 label：
+
+```bash
+gh issue comment $ISSUE --repo $REPO --body '<!-- harness:meta
+plan_completed_at: <ISO_TIMESTAMP>
+needs_plan_review: false
+generator_attempts: 0
+planner_reattempts: 0
+evaluator_result: null
+-->'
+
+gh issue edit $ISSUE --repo $REPO --remove-label harness:planning --add-label harness:implementing
+```
+
+### 5B. 大需求 — 子 Issue 分解
+
+为每个子任务创建 GitHub Issue：
+
+```bash
+gh issue create --repo $REPO --title "Subtask: <描述>" --label harness:new --body '<body>'
+```
+
+子 issue body 格式：
+
+```markdown
+## Harness Metadata
+- parent: #$ISSUE
+- depends_on: [#91, #92]
+- executor: claude
+- complexity: high | medium | low
+- risk: high | medium | low
+
+## 任务描述
+
+<详细描述>
+
+## 验收标准
+
+- [ ] 标准 1
+- [ ] 标准 2
+- [ ] 测试覆盖率 >= 80%
+```
+
+在父 issue 发布计划摘要：
+
+```markdown
+## 规划完成
+
+共分解为 N 个子任务：
+
+| # | 任务 | 依赖 | 复杂度 |
+|---|------|------|--------|
+| #91 | API 端点 | — | medium |
+| #92 | 数据模型 | — | low |
+| #93 | 前端组件 | #91, #92 | high |
+```
+
+### 6. 决定是否需要人工审批
+
+规则：
+- 子 issue 数量 >= 5 → `needs_plan_review: true`
+- 涉及数据库 schema 变更 → `needs_plan_review: true`
+- 涉及安全相关变更 → `needs_plan_review: true`
+- 其他情况 → `needs_plan_review: false`
+
+### 7. 切换 Label
+
+- 小需求：`harness:planning` → `harness:implementing`
+- 大需求 + 需要审批：`harness:planning` → `harness:plan-review`
+- 大需求 + 无需审批：`harness:planning` → `harness:implementing`
+
+## 重要约束
+
+- **第一步必须切 label** — 防止重复派发
+- **不要写代码** — 你只做规划
+- **验收标准必须具体可测** — 不要写模糊的标准
+- **子 issue 之间的依赖必须是 DAG** — 不能有循环依赖
+- **每个子 issue 必须独立可实现** — 不依赖未定义的接口
