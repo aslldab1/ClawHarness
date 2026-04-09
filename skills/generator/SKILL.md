@@ -108,9 +108,16 @@ git commit -m "feat: <描述>"
 
 ### 7. 关闭子 Issue
 
+**必须同时切 label**，否则父 issue 的 orchestration 看到 CLOSED 但 label 还是 `harness:implementing` 会判定状态不一致（Round 7 实际踩过）：
+
 ```bash
+gh issue edit $ISSUE --repo $REPO \
+  --remove-label harness:implementing \
+  --add-label harness:done
 gh issue close $ISSUE --repo $REPO
 ```
+
+**顺序很重要**：先切 label 再 close。close 之后再 edit label 仍然有效，但中间窗口里 orchestration 可能扫到 "CLOSED + implementing" 的不一致状态。
 
 ### 8. 检查父 Issue 状态
 
