@@ -90,9 +90,9 @@
 
 <!-- Summary -->
 <div class="summary">
-  <div class="card red"><div class="num">5</div><div class="label">Critical (卡死)</div></div>
-  <div class="card orange"><div class="num">13</div><div class="label">Warning (浪费/数据不一致)</div></div>
-  <div class="card green"><div class="num">12</div><div class="label">已验证/已修复</div></div>
+  <div class="card red"><div class="num">4</div><div class="label">Critical (卡死)</div></div>
+  <div class="card orange"><div class="num">12</div><div class="label">Warning (浪费/数据不一致)</div></div>
+  <div class="card green"><div class="num">14</div><div class="label">已验证/已修复</div></div>
   <div class="card blue"><div class="num">4</div><div class="label">层级覆盖</div></div>
 </div>
 
@@ -649,7 +649,7 @@
     <tr>
       <td><strong>G2</strong></td>
       <td><span class="risk risk-warn">WARNING</span></td>
-      <td><span class="status status-active">已验证</span></td>
+      <td><span class="status status-mitigated">已修复</span></td>
       <td><strong>close 时 label 不一致</strong></td>
       <td class="impact">
         Generator 执行 <code>gh issue close $ISSUE</code>，但没有同时切 label 到 <code>harness:done</code>。
@@ -658,7 +658,9 @@
       </td>
       <td class="impact">Label 与实际状态不一致，干扰 orchestration 的状态判断</td>
       <td class="impact">
-        Generator SKILL 明确：close 时必须同时 <code>--remove-label harness:implementing --add-label harness:done</code>。
+        <strong>已修复</strong>：<code>skills/generator/SKILL.md</code> §7 现在要求 close 之前
+        先 <code>gh issue edit --remove-label harness:implementing --add-label harness:done</code>，
+        SKILL 内含顺序说明（先切 label 再 close，避免中间窗口出现 CLOSED + implementing 的不一致）。
       </td>
     </tr>
     <tr>
@@ -715,7 +717,7 @@
     <tr>
       <td><strong>E1</strong></td>
       <td><span class="risk risk-critical">CRITICAL</span></td>
-      <td><span class="status status-mitigated">已验证</span></td>
+      <td><span class="status status-mitigated">已修复</span></td>
       <td><strong>Evaluator 找不到预期分支</strong></td>
       <td class="impact">
         Dispatch queue 指定 <code>branch: harness/issue-87</code>（单分支模式），
@@ -726,9 +728,13 @@
       </td>
       <td class="impact">Evaluator 永远验收失败 → 无限重试 → 消耗 attempts → blocked</td>
       <td class="impact">
-        Evaluator 先检查分支是否存在并有 diff。如果指定分支不存在，
-        搜索 <code>harness/issue-*</code> 中有 diff 的分支作为 fallback。<br>
-        <strong>或</strong>：先完成分支迁移再跑 evaluator。
+        <strong>已修复</strong>：<code>skills/evaluator/SKILL.md</code> §2 现在
+        把 diff 捕获到 <code>$DIFF</code> 变量并校验非空。空时扫描所有
+        <code>harness/issue-*</code> 分支找第一个有 diff 的作为 fallback，
+        同时把 <code>$BRANCH</code> 重新指向 fallback（保证后续 push / Draft PR / smoke
+        都用对的分支）。所有候选分支都没有 diff 时直接 Layer A FAIL，
+        触发 implementing 重试而非静默"通过"零变更。
+        长期防护由 P1 的 ensure_worktree 在 dispatch 侧拦住漂移。
       </td>
     </tr>
     <tr>
