@@ -104,3 +104,31 @@ class TestParseIdempotence:
         comments = [_comment(5, "/approve")]
         d = parse_review_comments(comments, last_acked_id=5, reject_streak=0)
         assert d.command is None
+
+
+class TestParseAuthorFilter:
+    def test_skip_non_collaborator(self):
+        comments = [
+            _comment(10, "/approve", assoc="NONE"),  # external user
+            _comment(11, "/approve", assoc="FIRST_TIME_CONTRIBUTOR"),
+            _comment(12, "/approve", assoc="OWNER"),
+        ]
+        d = parse_review_comments(comments, last_acked_id=0, reject_streak=0)
+        assert d.command == "/approve"
+        assert d.ack_comment_id == 12
+
+    def test_skip_bot(self):
+        bot_comment = {
+            "id": 10,
+            "body": "/approve",
+            "authorAssociation": "MEMBER",
+            "author": {"login": "github-actions", "is_bot": True},
+        }
+        d = parse_review_comments([bot_comment], last_acked_id=0, reject_streak=0)
+        assert d.command is None
+
+    def test_collaborator_association_accepted(self):
+        for assoc in ("OWNER", "MEMBER", "COLLABORATOR"):
+            c = _comment(10, "/approve", assoc=assoc)
+            d = parse_review_comments([c], last_acked_id=0, reject_streak=0)
+            assert d.command == "/approve", f"{assoc} should be accepted"
