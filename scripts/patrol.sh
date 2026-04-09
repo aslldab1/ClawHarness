@@ -23,18 +23,84 @@ mkdir -p "$WORK_DIR/logs" "$WORK_DIR/archive" "$WORK_DIR/worktrees"
 
 # ---- File Lock (防止重复执行, 兼容 macOS/Linux) ----
 LOCKDIR="$WORK_DIR/.patrol.lock"
-cleanup_lock() { rmdir "$LOCKDIR" 2>/dev/null || true; }
+PIDFILE="$LOCKDIR/pid"
+cleanup_lock() { rm -f "$PIDFILE"; rmdir "$LOCKDIR" 2>/dev/null || true; }
 trap cleanup_lock EXIT
 
 if ! mkdir "$LOCKDIR" 2>/dev/null; then
-  echo "[patrol] Another patrol instance is running in $WORK_DIR, exiting."
-  exit 0
+  # Lock 存在 — 检查持有者是否还活着
+  if [[ -f "$PIDFILE" ]]; then
+    OLD_PID=$(cat "$PIDFILE" 2>/dev/null)
+    if [[ -n "$OLD_PID" ]] && kill -0 "$OLD_PID" 2>/dev/null; then
+      echo "[patrol] Another patrol instance (PID $OLD_PID) is running in $WORK_DIR, exiting."
+      exit 0
+    else
+      echo "[patrol] Stale lock found (PID $OLD_PID is dead), reclaiming."
+      rm -f "$PIDFILE"
+      rmdir "$LOCKDIR" 2>/dev/null || true
+      mkdir "$LOCKDIR" 2>/dev/null || { echo "[patrol] Failed to reclaim lock"; exit 1; }
+    fi
+  else
+    # Lock 目录存在但没有 PID 文件 — 视为残留
+    echo "[patrol] Stale lock found (no PID file), reclaiming."
+    rmdir "$LOCKDIR" 2>/dev/null || rm -rf "$LOCKDIR"
+    mkdir "$LOCKDIR" 2>/dev/null || { echo "[patrol] Failed to reclaim lock"; exit 1; }
+  fi
 fi
+echo $$ > "$PIDFILE"
 
 TS=$(date +%s)
 
+# ---- Helper: strip YAML frontmatter from skill files ----
+strip_frontmatter() {
+  awk 'BEGIN{fm=0} /^---$/{fm++; next} fm>=2||fm==0{print}' "$1"
+}
+
+# ---- Helper: ensure a worktree exists at $1 checked out on branch $2 ----
+# If the worktree exists but is on a different branch, remove and recreate.
+ensure_worktree() {
+  local wt_dir="$1"
+  local want_branch="$2"
+  if [[ -d "$wt_dir" ]]; then
+    local cur_branch
+    cur_branch=$(git -C "$wt_dir" branch --show-current 2>/dev/null || echo "")
+    if [[ "$cur_branch" == "$want_branch" ]]; then
+      return 0
+    fi
+    echo "[patrol] Worktree $wt_dir on branch '$cur_branch' != '$want_branch', recreating"
+    git -C "$PROJECT_DIR" worktree remove "$wt_dir" --force 2>/dev/null \
+      || rm -rf "$wt_dir"
+  fi
+  git -C "$PROJECT_DIR" worktree add "$wt_dir" "$want_branch" 2>/dev/null \
+    || git -C "$PROJECT_DIR" worktree add -b "$want_branch" "$wt_dir"
+}
+
 # ---- Deploy config to work-dir (插件交付物 copy 到运行时目录) ----
 cp "$HARNESS_DIR/config/orchestration-claude.md" "$WORK_DIR/CLAUDE.md"
+
+# ---- Phase 0: Hard timeout sweep (S2) ----
+# Shell-level guard: any issue stuck in planning/implementing/validating for
+# > 30 min gets force-reset to harness:new. This is a hard fallback regardless
+# of whether the orchestration LLM remembers to fix stale state.
+echo "[patrol] Phase 0: Hard timeout sweep ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
+TIMEOUT_THRESHOLD=$(python3 -c "
+from datetime import datetime, timedelta, timezone
+print((datetime.now(timezone.utc) - timedelta(minutes=30)).strftime('%Y-%m-%dT%H:%M:%SZ'))
+")
+for STUCK_LABEL in harness:planning harness:implementing harness:validating; do
+  STUCK_NUMBERS=$(gh issue list --repo "$REPO" \
+      --label "$STUCK_LABEL" --state open \
+      --json number,updatedAt \
+      --jq ".[] | select(.updatedAt < \"$TIMEOUT_THRESHOLD\") | .number" 2>/dev/null || true)
+  for ISSUE_NUM in $STUCK_NUMBERS; do
+    echo "[patrol] Issue #$ISSUE_NUM stuck in $STUCK_LABEL > 30min, force-reset to harness:new"
+    gh issue edit "$ISSUE_NUM" --repo "$REPO" \
+      --remove-label "$STUCK_LABEL" \
+      --add-label "harness:new" 2>/dev/null || true
+    gh issue comment "$ISSUE_NUM" --repo "$REPO" \
+      --body "⏱️ patrol.sh hard-timeout: $STUCK_LABEL 超过 30 分钟未更新，强制回退到 harness:new ($(date -u +%Y-%m-%dT%H:%M:%SZ))" 2>/dev/null || true
+  done
+done
 
 # ---- Phase 1: Orchestration ----
 ORCH_SKILL="$HARNESS_DIR/skills/orchestration/SKILL.md"
@@ -43,13 +109,13 @@ ORCH_LOG="$WORK_DIR/logs/orchestration-$TS.log"
 echo "[patrol] Phase 1: Orchestration ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
 
 # Orchestration 在隔离的 work-dir 中运行，CLAUDE.md 已 copy 到位
-(cd "$WORK_DIR" && claude -p "$(cat "$ORCH_SKILL")
+(cd "$WORK_DIR" && claude -p --dangerously-skip-permissions "$(strip_frontmatter "$ORCH_SKILL")
 
 repo: $REPO
 project_dir: $PROJECT_DIR
 work_dir: $WORK_DIR" \
   --model opus \
-  --output-format stream-json \
+  --verbose --output-format stream-json \
   ) | tee "$ORCH_LOG"
 
 QUEUE="$WORK_DIR/dispatch-queue.json"
@@ -67,6 +133,11 @@ jq -c '.[]' "$QUEUE" | while read -r entry; do
   MODEL=$(echo "$entry" | jq -r '.model // "sonnet"')
   CHILD=$(echo "$entry" | jq -r '.child_issue // empty')
   BRANCH=$(echo "$entry" | jq -r '.branch // empty')
+  # 单分支模式：所有子 issue 共用父 issue 的分支
+  # Fallback: branch 名基于父 issue（而非子 issue）
+  [[ -z "$BRANCH" ]] && BRANCH="harness/issue-${ISSUE}"
+  # Fallback: child_issue 缺失时用 issue
+  [[ -z "$CHILD" ]] && CHILD="$ISSUE"
   SKILL_FILE="$HARNESS_DIR/skills/$SKILL/SKILL.md"
   LOG="$WORK_DIR/logs/$SKILL-${CHILD:-$ISSUE}-$TS.log"
 
@@ -79,41 +150,41 @@ jq -c '.[]' "$QUEUE" | while read -r entry; do
 
   case $SKILL in
     planner)
-      (cd "$PROJECT_DIR" && claude -p "$(cat "$SKILL_FILE")
+      (cd "$PROJECT_DIR" && claude -p --dangerously-skip-permissions "$(strip_frontmatter "$SKILL_FILE")
 
 repo: $REPO
 issue: $ISSUE" \
         --model "$MODEL" \
-        --output-format stream-json \
+        --verbose --output-format stream-json \
         ) | tee "$LOG" || echo "[patrol] WARNING: planner exited non-zero for #$ISSUE"
       ;;
 
     generator)
-      WT_DIR="$WORK_DIR/worktrees/issue-${CHILD}"
-      if [[ ! -d "$WT_DIR" ]]; then
-        git -C "$PROJECT_DIR" worktree add "$WT_DIR" "$BRANCH" 2>/dev/null \
-          || git -C "$PROJECT_DIR" worktree add -b "$BRANCH" "$WT_DIR"
-      fi
-      (cd "$WT_DIR" && claude -p "$(cat "$SKILL_FILE")
+      # 单分支模式：worktree 以父 issue 命名，所有子 issue 共用
+      WT_DIR="$WORK_DIR/worktrees/issue-${ISSUE}"
+      ensure_worktree "$WT_DIR" "$BRANCH"
+      (cd "$WT_DIR" && claude -p --dangerously-skip-permissions "$(strip_frontmatter "$SKILL_FILE")
 
 repo: $REPO
 issue: ${CHILD:-$ISSUE}" \
         --model "$MODEL" \
-        --output-format stream-json \
+        --verbose --output-format stream-json \
         ) | tee "$LOG" || echo "[patrol] WARNING: generator exited non-zero for #${CHILD:-$ISSUE}"
       ;;
 
     evaluator)
-      WT_DIR="$WORK_DIR/worktrees/issue-${CHILD}"
-      CWD="${WT_DIR:-$PROJECT_DIR}"
+      # evaluator 在父 issue 的 worktree 中运行
+      WT_DIR="$WORK_DIR/worktrees/issue-${ISSUE}"
+      ensure_worktree "$WT_DIR" "$BRANCH"
+      CWD="$WT_DIR"
       [[ ! -d "$CWD" ]] && CWD="$PROJECT_DIR"
-      (cd "$CWD" && claude -p "$(cat "$SKILL_FILE")
+      (cd "$CWD" && claude -p --dangerously-skip-permissions "$(strip_frontmatter "$SKILL_FILE")
 
 repo: $REPO
 issue: $ISSUE
 branch: $BRANCH" \
         --model "$MODEL" \
-        --output-format stream-json \
+        --verbose --output-format stream-json \
         ) | tee "$LOG" || echo "[patrol] WARNING: evaluator exited non-zero for #$ISSUE"
       ;;
 
