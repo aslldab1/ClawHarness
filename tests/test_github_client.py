@@ -320,3 +320,50 @@ class TestGitHubClientCloseIssue:
             client.close_issue(42)
         call_args = mock_run.call_args[0][0]
         assert "close" in call_args or "state" in " ".join(call_args)
+
+
+class TestHarnessMetaReviewFields:
+    def test_parse_review_fields(self):
+        text = (
+            "<!-- harness:meta "
+            '{"last_acked_comment_id": 12345, '
+            '"reject_streak": 1, '
+            '"human_feedback": "前端起不来", '
+            '"action_taken": "reject", '
+            '"auto_escalated": false} '
+            "-->"
+        )
+        meta = HarnessMeta.parse(text)
+        assert meta is not None
+        assert meta.last_acked_comment_id == 12345
+        assert meta.reject_streak == 1
+        assert meta.human_feedback == "前端起不来"
+        assert meta.action_taken == "reject"
+        assert meta.auto_escalated is False
+
+    def test_parse_review_fields_defaults(self):
+        text = "<!-- harness:meta {} -->"
+        meta = HarnessMeta.parse(text)
+        assert meta is not None
+        assert meta.last_acked_comment_id is None
+        assert meta.reject_streak == 0
+        assert meta.human_feedback is None
+        assert meta.action_taken is None
+        assert meta.auto_escalated is False
+
+    def test_render_includes_review_fields(self):
+        meta = HarnessMeta(
+            last_acked_comment_id=999,
+            reject_streak=2,
+            human_feedback="test",
+            action_taken="approve",
+            auto_escalated=True,
+        )
+        rendered = meta.render()
+        parsed = HarnessMeta.parse(rendered)
+        assert parsed is not None
+        assert parsed.last_acked_comment_id == 999
+        assert parsed.reject_streak == 2
+        assert parsed.human_feedback == "test"
+        assert parsed.action_taken == "approve"
+        assert parsed.auto_escalated is True

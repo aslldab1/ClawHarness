@@ -28,6 +28,13 @@ class HarnessMeta:
     last_fail_reason: str | None = None
     reason: str | None = None
 
+    # Review-phase fields
+    last_acked_comment_id: int | None = None
+    reject_streak: int = 0
+    human_feedback: str | None = None
+    action_taken: str | None = None
+    auto_escalated: bool = False
+
     # Regex that matches the full <!-- harness:meta {...} --> block.
     # Uses DOTALL so the JSON payload may span multiple lines.
     _PATTERN: re.Pattern[str] = field(
@@ -63,6 +70,15 @@ class HarnessMeta:
             evaluator_result=data.get("evaluator_result"),
             last_fail_reason=data.get("last_fail_reason"),
             reason=data.get("reason"),
+            last_acked_comment_id=(
+                int(data["last_acked_comment_id"])
+                if data.get("last_acked_comment_id") is not None
+                else None
+            ),
+            reject_streak=int(data.get("reject_streak", 0)),
+            human_feedback=data.get("human_feedback"),
+            action_taken=data.get("action_taken"),
+            auto_escalated=bool(data.get("auto_escalated", False)),
         )
 
     def render(self) -> str:
@@ -75,6 +91,11 @@ class HarnessMeta:
             "evaluator_result": self.evaluator_result,
             "last_fail_reason": self.last_fail_reason,
             "reason": self.reason,
+            "last_acked_comment_id": self.last_acked_comment_id,
+            "reject_streak": self.reject_streak,
+            "human_feedback": self.human_feedback,
+            "action_taken": self.action_taken,
+            "auto_escalated": self.auto_escalated,
         }
         return f"<!-- harness:meta {json.dumps(payload)} -->"
 
