@@ -1,0 +1,1037 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ClawHarness Pre-flight Audit — 边界场景与卡死风险分析</title>
+<style>
+  :root {
+    --bg: #0d1117; --surface: #161b22; --surface-hi: #21262d;
+    --border: #30363d; --text: #e6edf3; --muted: #8b949e;
+    --red: #f85149; --orange: #d29922; --green: #3fb950;
+    --blue: #58a6ff; --purple: #bc8cff;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; padding: 2rem; max-width: 1200px; margin: 0 auto; }
+  h1 { font-size: 1.8rem; margin-bottom: 0.5rem; }
+  h2 { font-size: 1.4rem; margin: 2.5rem 0 1rem; padding-bottom: 0.5rem; border-bottom: 1px solid var(--border); }
+  h3 { font-size: 1.1rem; margin: 1.5rem 0 0.5rem; color: var(--blue); }
+  p, li { color: var(--muted); margin-bottom: 0.5rem; }
+  .subtitle { color: var(--muted); font-size: 0.95rem; margin-bottom: 2rem; }
+  code { background: var(--surface-hi); padding: 0.15em 0.4em; border-radius: 4px; font-size: 0.88em; font-family: 'JetBrains Mono', 'Fira Code', monospace; }
+  pre { background: var(--surface); padding: 1rem; border-radius: 8px; overflow-x: auto; margin: 1rem 0; font-size: 0.85rem; }
+  pre code { background: none; padding: 0; }
+
+  /* Summary cards */
+  .summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1rem; margin: 1.5rem 0 2rem; }
+  .card { background: var(--surface); border-radius: 10px; padding: 1.2rem; text-align: center; }
+  .card .num { font-size: 2rem; font-weight: 700; }
+  .card .label { font-size: 0.8rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+  .card.red .num { color: var(--red); }
+  .card.orange .num { color: var(--orange); }
+  .card.green .num { color: var(--green); }
+  .card.blue .num { color: var(--blue); }
+
+  /* State machine diagram */
+  .diagram { background: var(--surface); border-radius: 10px; padding: 1.5rem; margin: 1.5rem 0; overflow-x: auto; }
+  .diagram pre { background: none; margin: 0; padding: 0; color: var(--muted); }
+
+  /* Tables */
+  table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: 0.88rem; }
+  th { background: var(--surface-hi); text-align: left; padding: 0.7rem 0.8rem; font-weight: 600; color: var(--text); border-bottom: 2px solid var(--border); white-space: nowrap; }
+  td { padding: 0.7rem 0.8rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+  tr:hover td { background: rgba(88,166,255,0.04); }
+
+  /* Risk badges */
+  .risk { display: inline-block; padding: 0.15em 0.6em; border-radius: 999px; font-size: 0.78rem; font-weight: 600; white-space: nowrap; }
+  .risk-critical { background: rgba(248,81,73,0.15); color: var(--red); }
+  .risk-warn { background: rgba(210,153,34,0.15); color: var(--orange); }
+  .risk-info { background: rgba(63,185,80,0.15); color: var(--green); }
+
+  /* Status badges */
+  .status { display: inline-block; padding: 0.15em 0.5em; border-radius: 4px; font-size: 0.75rem; font-weight: 600; }
+  .status-active { background: rgba(248,81,73,0.2); color: var(--red); }
+  .status-latent { background: rgba(210,153,34,0.2); color: var(--orange); }
+  .status-mitigated { background: rgba(63,185,80,0.2); color: var(--green); }
+
+  /* Layer headers */
+  .layer-tag { display: inline-block; padding: 0.2em 0.6em; border-radius: 4px; font-size: 0.75rem; font-weight: 600; margin-right: 0.5rem; }
+  .layer-sm { background: rgba(188,140,255,0.15); color: var(--purple); }
+  .layer-sh { background: rgba(88,166,255,0.15); color: var(--blue); }
+  .layer-sk { background: rgba(210,153,34,0.15); color: var(--orange); }
+
+  /* Section anchors */
+  .section-anchor { color: var(--muted); text-decoration: none; margin-left: 0.3em; opacity: 0; transition: opacity 0.2s; }
+  h2:hover .section-anchor, h3:hover .section-anchor { opacity: 1; }
+
+  /* TOC */
+  .toc { background: var(--surface); border-radius: 10px; padding: 1.2rem 1.5rem; margin: 1.5rem 0; }
+  .toc ul { list-style: none; padding-left: 0; }
+  .toc li { margin: 0.3rem 0; }
+  .toc a { color: var(--blue); text-decoration: none; }
+  .toc a:hover { text-decoration: underline; }
+  .toc .indent { padding-left: 1.5rem; }
+
+  /* Fix suggestion box */
+  .fix { background: rgba(63,185,80,0.06); border-left: 3px solid var(--green); padding: 0.8rem 1rem; margin: 0.8rem 0; border-radius: 0 6px 6px 0; }
+  .fix-title { color: var(--green); font-weight: 600; font-size: 0.85rem; margin-bottom: 0.3rem; }
+
+  /* Impact description */
+  .impact { color: var(--text); font-size: 0.85rem; line-height: 1.5; }
+
+  /* Footer */
+  .footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.8rem; }
+</style>
+</head>
+<body>
+
+<h1>ClawHarness Pre-flight Audit</h1>
+<p class="subtitle">边界场景与卡死风险分析 &mdash; 基于 11 轮试运行（2026-04-08/09）实际踩坑 + 穷举推演</p>
+
+<!-- Summary -->
+<div class="summary">
+  <div class="card red"><div class="num">9</div><div class="label">Critical (卡死)</div></div>
+  <div class="card orange"><div class="num">15</div><div class="label">Warning (浪费/数据不一致)</div></div>
+  <div class="card green"><div class="num">6</div><div class="label">已验证/已修复</div></div>
+  <div class="card blue"><div class="num">4</div><div class="label">层级覆盖</div></div>
+</div>
+
+<!-- TOC -->
+<div class="toc">
+  <strong>目录</strong>
+  <ul>
+    <li><a href="#state-machine">一、状态机正常路径</a></li>
+    <li><a href="#layer-sm">二、状态机层 — 状态转移边界</a></li>
+    <li><a href="#layer-sh">三、patrol.sh 层 — 脚本执行边界</a></li>
+    <li><a href="#layer-orch">四、Orchestration SKILL 层</a></li>
+    <li><a href="#layer-planner">五、Planner SKILL 层</a></li>
+    <li><a href="#layer-generator">六、Generator SKILL 层</a></li>
+    <li><a href="#layer-evaluator">七、Evaluator SKILL 层</a></li>
+    <li><a href="#priority">八、修复优先级排序</a></li>
+  </ul>
+</div>
+
+<!-- State Machine -->
+<h2 id="state-machine">一、状态机正常路径</h2>
+
+<div class="diagram">
+<pre>
+  ┌─────────┐    planner     ┌───────────┐   auto/review   ┌──────────────┐
+  │ harness │ ─────────────► │  harness  │ ──────────────► │   harness    │
+  │  :new   │                │ :planning │                 │:implementing │◄─────┐
+  └─────────┘                └───────────┘                 └──────┬───────┘      │
+                                   │                              │              │
+                              needs_review?                  all children       retry
+                                   │                           closed?       (attempts&lt;3)
+                                   ▼                              │              │
+                            ┌─────────────┐                       ▼              │
+                            │   harness   │               ┌──────────────┐       │
+                            │:plan-review │               │   harness    │───────┘
+                            └─────────────┘               │ :validating  │
+                                                          └──────┬───────┘
+                                                                 │
+                                                          evaluator PASS?
+                                                        ┌────────┴────────┐
+                                                        ▼                 ▼
+                                                 ┌─────────────┐  ┌─────────────┐
+                                                 │   harness   │  │   harness   │
+                                                 │:human-review│  │  :blocked   │
+                                                 └──────┬──────┘  └─────────────┘
+                                                        │          (attempts≥3 +
+                                                   human approve    reattempts≥1)
+                                                        ▼
+                                                 ┌─────────────┐
+                                                 │   harness   │
+                                                 │   :done     │
+                                                 └─────────────┘
+</pre>
+</div>
+
+<!-- Layer: State Machine -->
+<h2 id="layer-sm"><span class="layer-tag layer-sm">状态机</span>二、状态转移边界场景</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th style="width:60px">ID</th>
+      <th style="width:80px">风险</th>
+      <th style="width:80px">状态</th>
+      <th style="width:220px">场景描述</th>
+      <th>问题背景</th>
+      <th>影响面</th>
+      <th>影响</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>S1</strong></td>
+      <td><span class="risk risk-critical">CRITICAL</span></td>
+      <td><span class="status status-mitigated">已修复</span></td>
+      <td><strong>implementing ↔ validating 死循环</strong></td>
+      <td class="impact">
+        Evaluator 验收失败后将父 issue 回退到 <code>implementing</code>，但没有 reopen 失败的子 issue。
+        Orchestration 看到所有子 issue 都是 CLOSED → 判定"全部完成" → 推回 <code>validating</code>。
+        两个状态之间无限循环，每轮消耗 $0.3-0.8。
+      </td>
+      <td class="impact">父 issue 永远无法推进；每轮 patrol 消耗 API 成本；占用调度资源阻塞其他 issue</td>
+      <td class="impact">
+        <strong>已修复</strong>：evaluator SKILL 增加了 reopen 子 issue 的步骤。<br>
+        <strong>残留风险</strong>：修复依赖 LLM 正确执行指令。如果 LLM 忘了 reopen，仍会卡死。需要 orchestration 层兜底检测。
+      </td>
+    </tr>
+    <tr>
+      <td><strong>S2</strong></td>
+      <td><span class="risk risk-critical">CRITICAL</span></td>
+      <td><span class="status status-latent">潜在</span></td>
+      <td><strong>planning 状态永久卡住</strong></td>
+      <td class="impact">
+        Planner 切换 label 到 <code>harness:planning</code> 后崩溃（context 溢出、API 限流、网络中断），
+        没有完成后续步骤。Orchestration 看到 <code>planning</code> → "跳过（进行中）"。<br><br>
+        SKILL.md 有 30 分钟超时修复逻辑，但<strong>完全依赖 LLM 判断时间</strong>，没有硬性保障。
+      </td>
+      <td class="impact">该 issue 永远卡在 planning；如果是唯一的 issue，patrol 每轮空转</td>
+      <td class="impact">
+        <strong>需要 patrol.sh 层面增加硬超时检测</strong>：检查 issue 的 <code>updatedAt</code>，
+        如果超过阈值还在 <code>planning/implementing/validating</code>，强制回退到 <code>new</code> 或标记 <code>blocked</code>。
+      </td>
+    </tr>
+    <tr>
+      <td><strong>S3</strong></td>
+      <td><span class="risk risk-critical">CRITICAL</span></td>
+      <td><span class="status status-latent">潜在</span></td>
+      <td><strong>blocked 状态无出路</strong></td>
+      <td class="impact">
+        Issue 到达 <code>harness:blocked</code> 后，状态机没有自动恢复路径。
+        设计意图是人工介入，但没有任何通知机制 — 没有 @mention、没有 Slack 通知、没有邮件。
+      </td>
+      <td class="impact">Issue 静默挂起，可能数天无人知晓</td>
+      <td class="impact">
+        <strong>需要通知机制</strong>：blocked 时在 issue 上 @mention 仓库 owner，
+        或创建 <code>needs-attention</code> label 配合 GitHub notification 设置。
+      </td>
+    </tr>
+    <tr>
+      <td><strong>S4</strong></td>
+      <td><span class="risk risk-warn">WARNING</span></td>
+      <td><span class="status status-latent">潜在</span></td>
+      <td><strong>plan-review 长期挂起</strong></td>
+      <td class="impact">
+        Planner 判定 <code>needs_plan_review: true</code>（子 issue ≥ 5 或涉及 DB/安全），
+        切到 <code>plan-review</code>。之后无人审批，issue 永远停在这里。
+      </td>
+      <td class="impact">需要人工审批的 issue 静默等待</td>
+      <td class="impact">增加超时提醒（如 24h 后自动 comment 提醒），或降低 plan-review 触发门槛的必要性评估</td>
+    </tr>
+    <tr>
+      <td><strong>S5</strong></td>
+      <td><span class="risk risk-warn">WARNING</span></td>
+      <td><span class="status status-latent">潜在</span></td>
+      <td><strong>human-review → done 无自动化</strong></td>
+      <td class="impact">
+        Evaluator 验收通过 → <code>human-review</code>。没有从 <code>human-review</code> → <code>done</code> 的自动化路径。
+        PR 已创建但没有关联到 label 切换。
+      </td>
+      <td class="impact">验收通过的 issue 需要人工手动切 label 到 done</td>
+      <td class="impact">
+        PR merge 后用 GitHub Action 自动切 <code>done</code>；
+        或 evaluator 在 PR 描述中加 <code>Closes #N</code> 让 GitHub 自动关闭 issue。
+      </td>
+    </tr>
+    <tr>
+      <td><strong>S6</strong></td>
+      <td><span class="risk risk-warn">WARNING</span></td>
+      <td><span class="status status-latent">潜在</span></td>
+      <td><strong>generator_attempts 计数不可靠</strong></td>
+      <td class="impact">
+        <code>generator_attempts</code> 存在 <code>harness:meta</code> HTML comment 里。
+        同一个 issue 可能有多个 meta comment（planner 写一个、evaluator 写一个），
+        LLM 需要找到"最新的"，解析方式没有硬性约束。<br><br>
+        如果 LLM 读错 meta 或 comment 被大量内容淹没，attempts 计数可能不准，
+        导致重试策略失效（该升级 opus 的没升级，该 blocked 的没 blocked）。
+      </td>
+      <td class="impact">重试策略（3 次重试、模型升级、blocked 阈值）全部依赖此计数的准确性</td>
+      <td class="impact">
+        meta comment 格式严格规范化 + 唯一性（每次写 meta 前先搜索并编辑已有的，而非追加新 comment）；
+        或改用 issue label 编码 attempts（如 <code>harness:attempt-1</code>）。
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<!-- Layer: patrol.sh -->
+<h2 id="layer-sh"><span class="layer-tag layer-sh">patrol.sh</span>三、脚本执行边界场景</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th style="width:60px">ID</th>
+      <th style="width:80px">风险</th>
+      <th style="width:80px">状态</th>
+      <th style="width:220px">场景描述</th>
+      <th>问题背景</th>
+      <th>影响面</th>
+      <th>影响</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>P1</strong></td>
+      <td><span class="risk risk-critical">CRITICAL</span></td>
+      <td><span class="status status-mitigated">已验证</span></td>
+      <td><strong>worktree 已存在但分支不匹配</strong></td>
+      <td class="impact">
+        从多分支模式（<code>harness/issue-{子issue}</code>）切换到单分支模式（<code>harness/issue-{父issue}</code>）后，
+        旧的 worktree 目录仍然存在。patrol.sh 用 <code>[[ ! -d "$WT_DIR" ]]</code> 检查 —
+        如果目录存在就跳过创建，直接进入。<br><br>
+        但旧 worktree 指向的分支是 <code>harness/issue-91</code>，不是新约定的 <code>harness/issue-87</code>。
+        Generator/Evaluator 在错误的分支上工作。<br><br>
+        <strong>Round 8-10 验证</strong>：手动将 <code>harness/issue-91</code> merge 到 <code>harness/issue-87</code> 后 evaluator 恢复正常。
+      </td>
+      <td class="impact">Generator 代码提交到错误分支；Evaluator diff 的 base 不对；merge 目标错误</td>
+      <td class="impact">
+        <strong>已临时修复</strong>：手动 merge 旧分支到新分支。<br>
+        <strong>需长期修复</strong>：patrol.sh 在进入 worktree 前验证当前分支：
+        <code>git -C "$WT_DIR" branch --show-current</code> 是否等于 <code>$BRANCH</code>。
+        不匹配则 <code>git worktree remove</code> + 重新创建。
+      </td>
+    </tr>
+    <tr>
+      <td><strong>P2</strong></td>
+      <td><span class="risk risk-critical">CRITICAL</span></td>
+      <td><span class="status status-latent">潜在</span></td>
+      <td><strong>skill 失败但 queue 被归档</strong></td>
+      <td class="impact">
+        <code>claude -p ... | tee "$LOG" || echo "WARNING"</code> — 当 skill 执行失败时，
+        <code>||</code> 捕获错误并继续。脚本最后执行 <code>mv "$QUEUE" archive/</code>，
+        queue 被归档 = "任务已处理"。<br><br>
+        但实际上 skill 可能完全没执行成功（crash、timeout、API error），
+        任务应该保留在 queue 中等下轮重试。
+      </td>
+      <td class="impact">
+        失败的任务被标记为"已处理"，下轮 patrol 不会重试。<br>
+        如果 skill crash 时还没来得及切 label，issue 可能卡在中间状态。
+      </td>
+      <td class="impact">
+        区分"skill 正常完成"和"skill 异常退出"。异常退出时不归档 queue，或归档到 <code>failed/</code> 目录。<br>
+        可以检查 skill 的 exit code 或 JSON 输出中的 <code>terminal_reason</code>。
+      </td>
+    </tr>
+    <tr>
+      <td><strong>P3</strong></td>
+      <td><span class="risk risk-warn">WARNING</span></td>
+      <td><span class="status status-latent">潜在</span></td>
+      <td><strong>dispatch-queue.json 解析脆弱</strong></td>
+      <td class="impact">
+        Orchestration 由 LLM 生成 JSON 内容，Write tool 写入文件。
+        如果 LLM 输出的 JSON 格式有瑕疵（trailing comma、字段缺失），
+        <code>jq length</code> 和 <code>jq -c '.[]'</code> 会失败。<br><br>
+        <code>jq length "$QUEUE" 2>/dev/null</code> 的错误被吞掉，
+        返回空字符串 ≠ "0"，可能导致进入 Phase 2 但逐条解析失败。
+      </td>
+      <td class="impact">Phase 2 静默失败，没有任务被执行，但脚本正常退出</td>
+      <td class="impact">
+        Phase 2 入口增加 JSON 校验：<code>jq . "$QUEUE" > /dev/null 2>&1</code>。
+        校验失败时报错并保留 queue 文件。
+      </td>
+    </tr>
+    <tr>
+      <td><strong>P4</strong></td>
+      <td><span class="risk risk-warn">WARNING</span></td>
+      <td><span class="status status-latent">潜在</span></td>
+      <td><strong>单任务卡住阻塞全部</strong></td>
+      <td class="impact">
+        Dispatch queue 中有多个任务时串行执行。如果第一个 skill（如 generator 调 Stitch MCP）
+        执行 30-40 分钟，后续任务全部排队等待。<br><br>
+        更严重的是：如果 <code>claude -p</code> 挂死（无限循环、等待不存在的资源），
+        整个 patrol 进程卡住，cron 下次触发时被 lock 拦住。
+      </td>
+      <td class="impact">调度吞吐量下降；极端情况下 patrol 完全停摆</td>
+      <td class="impact">
+        给 <code>claude -p</code> 包裹 <code>timeout</code> 命令（如 <code>timeout 1800 claude -p ...</code>，30 分钟硬限）。<br>
+        超时后标记该任务为 failed，继续执行下一个。
+      </td>
+    </tr>
+    <tr>
+      <td><strong>P5</strong></td>
+      <td><span class="risk risk-warn">WARNING</span></td>
+      <td><span class="status status-latent">潜在</span></td>
+      <td><strong>孤儿 worktree 堆积</strong></td>
+      <td class="impact">
+        Worktree 只在 evaluator 验收通过时清理。以下场景不会清理：<br>
+        &bull; Issue 到达 <code>blocked</code> 后放弃<br>
+        &bull; 人工手动关闭 issue<br>
+        &bull; 多分支→单分支迁移遗留的旧 worktree<br><br>
+        <code>git worktree list</code> 会越来越长，磁盘占用线性增长。
+      </td>
+      <td class="impact">磁盘空间浪费；<code>git</code> 操作变慢；旧 worktree 可能造成分支冲突</td>
+      <td class="impact">
+        patrol.sh cleanup 阶段增加孤儿检测：列出 <code>$WORK_DIR/worktrees/</code> 下的目录，
+        对应的 issue 如果已 CLOSED 或 <code>blocked</code>，自动 <code>git worktree remove</code>。
+      </td>
+    </tr>
+    <tr>
+      <td><strong>P6</strong></td>
+      <td><span class="risk risk-warn">WARNING</span></td>
+      <td><span class="status status-latent">潜在</span></td>
+      <td><strong>SKILL.md 过大导致 prompt 截断</strong></td>
+      <td class="impact">
+        <code>patrol.sh</code> 用 <code>$(strip_frontmatter "$SKILL_FILE")</code> 将整个 SKILL 内容内联到 prompt。
+        如果 SKILL.md 过长（如 evaluator 现在已 160+ 行），加上 CLAUDE.md + hooks 注入的 session context，
+        可能接近 <code>claude -p</code> 的 prompt 长度限制。<br><br>
+        更隐蔽的是：hooks（如 SessionStart）会注入大量上下文到 <code>claude -p</code> 的 session 中，
+        这些内容与 SKILL 无关但占用 context window。
+      </td>
+      <td class="impact">SKILL 指令被截断，LLM 丢失关键步骤（如"第一步必须切 label"被截掉）</td>
+      <td class="impact">
+        控制 SKILL.md 长度（建议 &lt; 100 行核心指令）；<br>
+        或使用 <code>--no-hooks</code> 禁用非必要 hooks 以节省 context。
+      </td>
+    </tr>
+    <tr>
+      <td><strong>P7</strong></td>
+      <td><span class="risk risk-warn">WARNING</span></td>
+      <td><span class="status status-active">已验证</span></td>
+      <td><strong>orphaned <code>tee</code> 进程阻塞 patrol 完成</strong></td>
+      <td class="impact">
+        <code>claude -p ... | tee "$LOG"</code> 管道中，<code>claude</code> 退出后 <code>tee</code> 不一定随之终止。
+        <code>tee</code> 仍在等待 stdin EOF，但 pipe 的写端已关闭（取决于 shell 实现和 signal handling）。<br><br>
+        在 macOS 的 bash 中观察到：<code>claude -p</code> 完成后，patrol.sh 卡在 <code>tee</code> 所在的管道行不返回。
+        后续的 queue 归档、lock 清理、日志输出全部被阻塞。<br><br>
+        <strong>Round 8 实际发生</strong>：generator 完成（85 turns, 780s）但 patrol 进程一直不退出，
+        监控 agent 检测到输出停止增长但进程仍在运行。
+      </td>
+      <td class="impact">
+        patrol 进程看似"卡住"实际是 tee 未退出；lock 文件不释放；下轮 cron 被 lock 拦住无法执行；
+        需要手动 kill 才能恢复
+      </td>
+      <td class="impact">
+        方案 1：改用重定向代替管道 — <code>claude -p ... > >(tee "$LOG") 2>&1</code> 或直接 <code>claude -p ... 2>&1 | tee "$LOG"</code> 加 <code>set -o pipefail</code>。<br>
+        方案 2：用 <code>script</code> 命令替代 <code>tee</code>。<br>
+        方案 3：在管道完成后显式 kill 残留 tee 进程 — <code>TEE_PID=$!; wait $CLAUDE_PID; kill $TEE_PID 2>/dev/null</code>。
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<!-- Layer: Orchestration -->
+<h2 id="layer-orch"><span class="layer-tag layer-sk">Orchestration</span>四、Orchestration SKILL 边界场景</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th style="width:60px">ID</th>
+      <th style="width:80px">风险</th>
+      <th style="width:80px">状态</th>
+      <th style="width:220px">场景描述</th>
+      <th>问题背景</th>
+      <th>影响面</th>
+      <th>影响</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>O1</strong></td>
+      <td><span class="risk risk-critical">CRITICAL</span></td>
+      <td><span class="status status-latent">潜在</span></td>
+      <td><strong>意外关闭的 issue 被漏检</strong></td>
+      <td class="impact">
+        Orchestration 只查询 <code>--state open</code> 的 issue。
+        如果父 issue 被人工意外关闭（手滑、误操作），它会从雷达上消失。
+        子 issue 可能还在 <code>implementing</code> 状态，但没有父 issue 驱动调度。
+      </td>
+      <td class="impact">正在执行中的任务树静默中断，子 issue 孤立无调度</td>
+      <td class="impact">
+        Orchestration 同时查询 <code>--state all</code> 过滤 harness 标签，
+        发现 CLOSED + harness:implementing/validating 的 issue 时标记异常并报告。
+      </td>
+    </tr>
+    <tr>
+      <td><strong>O2</strong></td>
+      <td><span class="risk risk-warn">WARNING</span></td>
+      <td><span class="status status-latent">潜在</span></td>
+      <td><strong>子 issue 搜索方式脆弱</strong></td>
+      <td class="impact">
+        <code>gh issue list --search "parent: #N in:body"</code> —
+        GitHub search 对格式敏感。如果 body 中写的是 <code>parent:#87</code>（少空格）、
+        <code>Parent: #87</code>（大写）、或被 Markdown 渲染干扰，搜索可能找不到。
+      </td>
+      <td class="impact">子 issue 找不到 → orchestration 认为"没有子 issue" → 直接推 validating → evaluator 空跑</td>
+      <td class="impact">
+        搜索模式宽松化（多种格式都试一遍），或改用 GitHub 的 sub-issue / tasklist 原生语法。
+      </td>
+    </tr>
+    <tr>
+      <td><strong>O3</strong></td>
+      <td><span class="risk risk-warn">WARNING</span></td>
+      <td><span class="status status-latent">潜在</span></td>
+      <td><strong>depends_on 解析 vs 实际状态不一致</strong></td>
+      <td class="impact">
+        子 issue body 中 <code>depends_on: [#88, #89]</code> 声明了依赖。
+        Orchestration 检查这些 issue 是否已关闭来判断依赖是否满足。<br><br>
+        但如果依赖的 issue 被 evaluator reopen 了（重试场景），
+        它变回 OPEN 状态。此时依赖它的下游子 issue 理论上不应该执行，
+        但如果 orchestration 只检查 <code>state=CLOSED</code>，重试场景会导致依赖链断裂。
+      </td>
+      <td class="impact">下游子 issue 被错误阻塞（依赖的 issue 被 reopen 后变成 OPEN），或被错误放行</td>
+      <td class="impact">
+        依赖检查需要区分"从未完成"和"完成后被 reopen"。
+        建议：reopen 时只 reopen 直接失败的子 issue，不影响已关闭的依赖。
+      </td>
+    </tr>
+    <tr>
+      <td><strong>O4</strong></td>
+      <td><span class="risk risk-warn">WARNING</span></td>
+      <td><span class="status status-latent">潜在</span></td>
+      <td><strong>多 issue 并发时的调度冲突</strong></td>
+      <td class="impact">
+        当仓库中有多个独立的顶层 issue（如 #87 和 #100）同时在 <code>implementing</code> 状态，
+        orchestration 可能在同一轮 dispatch 多个 generator 任务。<br><br>
+        patrol.sh 串行执行这些任务，第一个可能跑 30 分钟。
+        如果两个 generator 修改了同一个文件（共享 main 分支），后续 merge 会冲突。
+      </td>
+      <td class="impact">长时间阻塞 + 潜在 merge 冲突</td>
+      <td class="impact">
+        短期：每轮只派发 1 个 generator 任务（优先级排序）。<br>
+        长期：支持并行 worktree + 冲突检测。
+      </td>
+    </tr>
+    <tr>
+      <td><strong>O5</strong></td>
+      <td><span class="risk risk-critical">CRITICAL</span></td>
+      <td><span class="status status-mitigated">已修复</span></td>
+      <td><strong>Stale meta comment 导致无限回滚</strong></td>
+      <td class="impact">
+        Evaluator 验收失败时写入 <code>harness:meta</code> comment（<code>evaluator_result: fail</code>）。
+        Generator 重试成功后 push 代码并切 label 到 <code>validating</code>，
+        但<strong>没有更新或覆盖旧的 meta comment</strong>。<br><br>
+        下一轮 orchestration 读到旧的 <code>evaluator_result: fail</code> →
+        判定"evaluator 失败需要重试" → 将父 issue 回退到 <code>implementing</code> + reopen 子 issue →
+        generator 被重新派发（但代码已经修好了）→ 再次推到 validating → orchestration 再次读到旧 meta → 无限循环。<br><br>
+        <strong>Round 9-10 实际发生</strong>：#87 在 implementing ↔ validating 之间来回跳了 2 轮，第 3 轮被手动 kill 并修复。
+      </td>
+      <td class="impact">
+        每轮循环消耗 generator + evaluator 的 API 成本（~$1-2/轮）；<br>
+        issue 永远无法到达 <code>human-review</code>；<br>
+        如果 attempts 累计到阈值会被错误标记为 <code>blocked</code>
+      </td>
+      <td class="impact">
+        <strong>已修复</strong>：orchestration SKILL 增加了 anti-rollback 规则 —
+        当 label 已是 <code>validating</code> 且 generator 有新 commit 时，不读取旧 meta，直接派发 evaluator。<br>
+        同时 generator 完成后写入 <code>evaluator_result: pending</code> + <code>last_generator_at</code> 时间戳覆盖旧 meta。<br>
+        <strong>长期建议</strong>：meta comment 改为"编辑已有"而非"追加新 comment"（参见 S6）。
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<!-- Layer: Planner -->
+<h2 id="layer-planner"><span class="layer-tag layer-sk">Planner</span>五、Planner SKILL 边界场景</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th style="width:60px">ID</th>
+      <th style="width:80px">风险</th>
+      <th style="width:80px">状态</th>
+      <th style="width:220px">场景描述</th>
+      <th>问题背景</th>
+      <th>影响面</th>
+      <th>影响</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>PL1</strong></td>
+      <td><span class="risk risk-critical">CRITICAL</span></td>
+      <td><span class="status status-mitigated">已缓解</span></td>
+      <td><strong>Planner 对子 issue 误判为顶层 issue</strong></td>
+      <td class="impact">
+        Planner 收到子 issue #89（有 <code>parent: #87</code>），读取 body 后去查看 #87 的内容，
+        误以为自己在规划 #87。结果：浪费整轮 planner 执行（14 turns, $0.41），
+        且可能把 #87 的 label 搞乱。<br><br>
+        <strong>Round 4 实际发生过此问题。</strong>
+      </td>
+      <td class="impact">浪费一轮 planner 成本 + 时间；可能破坏父 issue label 状态</td>
+      <td class="impact">
+        <strong>已缓解</strong>：orchestration 层对有验收标准的子 issue 跳过 planner。<br>
+        <strong>根因未修</strong>：planner SKILL 需要明确约束 —
+        "你收到的 <code>$ISSUE</code> 就是你要规划的 issue，如果它有 parent 字段说明是子 issue，只做内联计划。"
+      </td>
+    </tr>
+    <tr>
+      <td><strong>PL2</strong></td>
+      <td><span class="risk risk-warn">WARNING</span></td>
+      <td><span class="status status-latent">潜在</span></td>
+      <td><strong>子 issue 创建窗口竞态</strong></td>
+      <td class="impact">
+        Planner 先创建 4 个子 issue（label=<code>harness:new</code>），
+        然后才把父 issue 切到 <code>implementing</code>。<br><br>
+        如果 patrol cron 恰好在这个窗口触发，orchestration 会看到 4 个 <code>harness:new</code> 的子 issue
+        并分别派发 planner — 但父 issue 还在 <code>planning</code>。
+      </td>
+      <td class="impact">子 issue 可能被过早派发 planner，造成重复规划</td>
+      <td class="impact">
+        Planner 先切父 issue label 到 <code>implementing</code>，再创建子 issue。<br>
+        或者子 issue 创建时用 <code>harness:pending</code>（非触发状态），最后统一切 <code>harness:new</code>。
+      </td>
+    </tr>
+    <tr>
+      <td><strong>PL3</strong></td>
+      <td><span class="risk risk-warn">WARNING</span></td>
+      <td><span class="status status-latent">潜在</span></td>
+      <td><strong>循环依赖导致死锁</strong></td>
+      <td class="impact">
+        Planner 创建子 issue 时声明 <code>depends_on</code> 关系。
+        SKILL 约束了"必须是 DAG"，但 LLM 可能犯错创建循环依赖
+        （如 A depends on B, B depends on A）。<br><br>
+        Orchestration 检查依赖时，两个 issue 互相等待对方完成，永远无法被派发。
+      </td>
+      <td class="impact">受影响的子 issue 永远不会被执行，父 issue 卡在 implementing</td>
+      <td class="impact">
+        Orchestration 增加循环依赖检测：构建 DAG 时检查是否有环，发现环时标记 <code>blocked</code> 并报告。
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<!-- Layer: Generator -->
+<h2 id="layer-generator"><span class="layer-tag layer-sk">Generator</span>六、Generator SKILL 边界场景</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th style="width:60px">ID</th>
+      <th style="width:80px">风险</th>
+      <th style="width:80px">状态</th>
+      <th style="width:220px">场景描述</th>
+      <th>问题背景</th>
+      <th>影响面</th>
+      <th>影响</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>G1</strong></td>
+      <td><span class="risk risk-critical">CRITICAL</span></td>
+      <td><span class="status status-mitigated">已验证</span></td>
+      <td><strong>Generator 在错误的 worktree/分支上工作</strong></td>
+      <td class="impact">
+        这是 P1 的下游后果。旧 worktree <code>issue-88</code> ~ <code>issue-91</code> 存在且指向各自旧分支。
+        新的单分支模式预期 worktree 名为 <code>issue-87</code>（父 issue 号），但该目录不存在。<br><br>
+        patrol.sh 创建新 worktree <code>issue-87</code>，但旧的 <code>issue-91</code> worktree 仍占用着
+        <code>harness/issue-91</code> 分支，新的 <code>issue-87</code> worktree 会创建新分支 <code>harness/issue-87</code>
+        — 但之前的代码（#91 的实现）都在 <code>harness/issue-91</code> 上，新分支上没有这些代码。
+      </td>
+      <td class="impact">
+        Generator 在空分支上工作，之前的实现全部丢失。需要从零重新实现。<br>
+        如果 evaluator 也在新的空分支上验收，会发现什么代码都没有。
+      </td>
+      <td class="impact">
+        <strong>一次性迁移</strong>：将旧分支的代码 cherry-pick 或 merge 到新分支。<br>
+        <strong>长期修复</strong>：patrol.sh 在创建 worktree 前检查旧 worktree 并迁移。
+      </td>
+    </tr>
+    <tr>
+      <td><strong>G2</strong></td>
+      <td><span class="risk risk-warn">WARNING</span></td>
+      <td><span class="status status-active">已验证</span></td>
+      <td><strong>close 时 label 不一致</strong></td>
+      <td class="impact">
+        Generator 执行 <code>gh issue close $ISSUE</code>，但没有同时切 label 到 <code>harness:done</code>。
+        Issue 状态是 CLOSED 但 label 仍是 <code>harness:implementing</code>。<br><br>
+        <strong>Round 7 实际观察到此问题</strong>（#90、#91 都是 CLOSED + implementing，由 evaluator 修复 label）。
+      </td>
+      <td class="impact">Label 与实际状态不一致，干扰 orchestration 的状态判断</td>
+      <td class="impact">
+        Generator SKILL 明确：close 时必须同时 <code>--remove-label harness:implementing --add-label harness:done</code>。
+      </td>
+    </tr>
+    <tr>
+      <td><strong>G3</strong></td>
+      <td><span class="risk risk-warn">WARNING</span></td>
+      <td><span class="status status-latent">潜在</span></td>
+      <td><strong>重试时 evaluator 反馈定位困难</strong></td>
+      <td class="impact">
+        Evaluator 在子 issue 上发布反馈 comment，generator 重试时需要找到这条 comment。
+        但 issue 上可能有大量 comment（generator 开始标记、完成摘要、evaluator 报告、多轮重试的反馈），
+        LLM 需要从中准确识别"最新一条 evaluator 反馈"。
+      </td>
+      <td class="impact">Generator 可能重复之前的错误（没找到反馈），或误读旧的反馈</td>
+      <td class="impact">
+        Evaluator 反馈用固定标记 <code>&lt;!-- harness:feedback --&gt;</code>，
+        generator 用 <code>jq</code> 精确提取最新一条。
+      </td>
+    </tr>
+    <tr>
+      <td><strong>G4</strong></td>
+      <td><span class="risk risk-warn">WARNING</span></td>
+      <td><span class="status status-latent">潜在</span></td>
+      <td><strong><code>git add -A</code> 提交敏感文件</strong></td>
+      <td class="impact">
+        Generator SKILL 建议 <code>git add -A && git commit</code>。
+        如果 worktree 中存在 <code>.env</code>、secrets、大文件等，会被一起提交。
+        目标项目可能没有 <code>.gitignore</code> 覆盖所有敏感文件。
+      </td>
+      <td class="impact">敏感信息泄露到 Git 历史，即使后续删除也已存在于 reflog</td>
+      <td class="impact">
+        Generator SKILL 改为 <code>git add</code> 指定文件而非 <code>-A</code>；
+        或 patrol.sh 在 worktree 创建后自动复制 <code>.gitignore</code>。
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<!-- Layer: Evaluator -->
+<h2 id="layer-evaluator"><span class="layer-tag layer-sk">Evaluator</span>七、Evaluator SKILL 边界场景</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th style="width:60px">ID</th>
+      <th style="width:80px">风险</th>
+      <th style="width:80px">状态</th>
+      <th style="width:220px">场景描述</th>
+      <th>问题背景</th>
+      <th>影响面</th>
+      <th>影响</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>E1</strong></td>
+      <td><span class="risk risk-critical">CRITICAL</span></td>
+      <td><span class="status status-mitigated">已验证</span></td>
+      <td><strong>Evaluator 找不到预期分支</strong></td>
+      <td class="impact">
+        Dispatch queue 指定 <code>branch: harness/issue-87</code>（单分支模式），
+        但实际代码在 <code>harness/issue-91</code>（旧模式）。<br><br>
+        Evaluator 执行 <code>git diff main...harness/issue-87</code> 时，
+        如果 <code>harness/issue-87</code> 不存在则命令失败；
+        如果存在但是空分支则 diff 为空 → 验收"无代码" → 失败。
+      </td>
+      <td class="impact">Evaluator 永远验收失败 → 无限重试 → 消耗 attempts → blocked</td>
+      <td class="impact">
+        Evaluator 先检查分支是否存在并有 diff。如果指定分支不存在，
+        搜索 <code>harness/issue-*</code> 中有 diff 的分支作为 fallback。<br>
+        <strong>或</strong>：先完成分支迁移再跑 evaluator。
+      </td>
+    </tr>
+    <tr>
+      <td><strong>E2</strong></td>
+      <td><span class="risk risk-warn">WARNING</span></td>
+      <td><span class="status status-latent">潜在</span></td>
+      <td><strong>Layer A engine/ 模块不可用</strong></td>
+      <td class="impact">
+        Evaluator 在目标项目 worktree 中运行 <code>from engine.rule_loader import ...</code>，
+        但 <code>engine/</code> 是 ClawHarness 的模块，不在目标项目中。<br><br>
+        import 失败 → Layer A 验证跳过或报错 → evaluator 可能据此判定 FAIL。
+      </td>
+      <td class="impact">Layer A 验证无法执行，evaluator 可能误判</td>
+      <td class="impact">
+        在 evaluator 的 <code>claude -p</code> 命令中设置 <code>PYTHONPATH=$HARNESS_DIR:$PYTHONPATH</code>，
+        确保 engine 模块可被 import。
+      </td>
+    </tr>
+    <tr>
+      <td><strong>E3</strong></td>
+      <td><span class="risk risk-warn">WARNING</span></td>
+      <td><span class="status status-latent">潜在</span></td>
+      <td><strong>gh pr merge --auto 需要仓库启用 auto-merge</strong></td>
+      <td class="impact">
+        Evaluator 用 <code>gh pr merge --squash --auto</code> 自动合并 PR。
+        但 GitHub 仓库需要在 Settings 中启用 "Allow auto-merge" 功能。
+        如果未启用，命令失败。<br><br>
+        另外，如果仓库有 branch protection rules 要求 PR review，auto-merge 也无法执行。
+      </td>
+      <td class="impact">PR 创建成功但 merge 失败 → issue 标记为 human-review → 但 PR 未合并</td>
+      <td class="impact">
+        先检查仓库设置。fallback：直接 <code>gh pr merge --squash</code>（无 --auto），
+        如果 merge 失败则记录在报告中交给人工。
+      </td>
+    </tr>
+    <tr>
+      <td><strong>E4</strong></td>
+      <td><span class="risk risk-warn">WARNING</span></td>
+      <td><span class="status status-latent">潜在</span></td>
+      <td><strong>Reopen 子 issue 时 label 操作失败</strong></td>
+      <td class="impact">
+        Evaluator 验收失败后 reopen 子 issue 并切 label：
+        <code>gh issue edit --remove-label harness:done --add-label harness:implementing</code>。<br><br>
+        <strong>Round 7 出现过类似问题</strong>：<code>--remove-label validating</code> 失败，
+        因为实际 label 是 <code>harness:validating</code>（带前缀）。
+        LLM 可能写错 label 名称。
+      </td>
+      <td class="impact">Label 切换失败 → 子 issue 状态不对 → orchestration 误判 → 可能卡死</td>
+      <td class="impact">
+        SKILL 中明确 label 全名（始终带 <code>harness:</code> 前缀）；
+        或 patrol.sh 层做 label 状态校验。
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<!-- Priority -->
+<h2 id="priority">八、修复清单（勾选即可生成 prompt）</h2>
+
+<p style="margin-bottom: 0.5rem;">各章节的表格每行都已加入勾选框。勾选你要修复的项，点击下方按钮生成 prompt。</p>
+<p style="margin-bottom: 1rem;">
+  <button onclick="selectAll()" style="background:var(--surface-hi);color:var(--text);border:1px solid var(--border);padding:0.3em 0.8em;border-radius:4px;cursor:pointer;margin-right:0.5rem;font-size:0.82rem;">全选</button>
+  <button onclick="selectNone()" style="background:var(--surface-hi);color:var(--text);border:1px solid var(--border);padding:0.3em 0.8em;border-radius:4px;cursor:pointer;margin-right:0.5rem;font-size:0.82rem;">全不选</button>
+  <button onclick="selectBatch('batch1')" style="background:rgba(248,81,73,0.15);color:var(--red);border:1px solid var(--border);padding:0.3em 0.8em;border-radius:4px;cursor:pointer;margin-right:0.5rem;font-size:0.82rem;">Batch 1</button>
+  <button onclick="selectBatch('batch2')" style="background:rgba(210,153,34,0.15);color:var(--orange);border:1px solid var(--border);padding:0.3em 0.8em;border-radius:4px;cursor:pointer;margin-right:0.5rem;font-size:0.82rem;">Batch 2</button>
+  <button onclick="selectBatch('batch3')" style="background:rgba(63,185,80,0.15);color:var(--green);border:1px solid var(--border);padding:0.3em 0.8em;border-radius:4px;cursor:pointer;font-size:0.82rem;">Batch 3</button>
+</p>
+
+<!-- Prompt generator -->
+<div id="prompt-area" style="display:none; margin-top:1.5rem;">
+  <h3 style="color:var(--green);">Generated Prompt</h3>
+  <pre id="prompt-output" style="white-space:pre-wrap; word-break:break-word; max-height:400px; overflow-y:auto; cursor:text; user-select:all;"></pre>
+  <button onclick="copyPrompt()" style="background:var(--green);color:#000;border:none;padding:0.5em 1.2em;border-radius:6px;cursor:pointer;font-weight:600;font-size:0.9rem;margin-top:0.5rem;">Copy to Clipboard</button>
+  <span id="copy-ok" style="color:var(--green);margin-left:0.8rem;opacity:0;transition:opacity 0.3s;">Copied!</span>
+</div>
+
+<div style="margin-top:1.5rem;">
+  <label for="extra-feedback" style="display:block;color:var(--text);font-weight:600;margin-bottom:0.4rem;font-size:0.9rem;">全局补充反馈（可选）</label>
+  <p style="color:var(--muted);font-size:0.82rem;margin-bottom:0.5rem;">针对单个修复项的调整意见，请直接写在<strong>每行末尾的"修改意见"列</strong>。这里只写跨项的全局约束（比如"统一用 python3.11"、"别改 patrol.sh 的 lock 逻辑"）。</p>
+  <textarea id="extra-feedback" rows="5" placeholder="对勾选项的调整意见、或想补充的背景信息..." style="width:100%;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:0.7rem 0.9rem;font-family:inherit;font-size:0.88rem;line-height:1.5;resize:vertical;box-sizing:border-box;"></textarea>
+</div>
+
+<div style="margin-top:1rem;">
+  <button onclick="generatePrompt()" style="background:var(--blue);color:#000;border:none;padding:0.6em 1.5em;border-radius:6px;cursor:pointer;font-weight:600;font-size:1rem;">Generate Prompt</button>
+  <span id="selected-count" style="color:var(--muted);margin-left:1rem;font-size:0.88rem;">已选 0 项</span>
+</div>
+
+<script>
+// Fix data dictionary — maps issue ID to batch/fix/files.
+// Checkboxes are injected into the per-layer tables (sections 二-七) at page load.
+const FIX_DATA = {
+  // ── State Machine ──
+  'S1': { batch: 'batch2', fix: 'orchestration SKILL 增加兜底检测：当父 issue 在 implementing 状态、所有子 issue 都是 CLOSED、且最新 meta 有 evaluator_result=fail 时，自动 reopen 失败的子 issue 并添加 harness:implementing label。', files: 'skills/orchestration/SKILL.md' },
+  'S2': { batch: 'batch2', fix: 'patrol.sh Phase 1 前增加硬超时检测：用 gh issue list 查询 harness:planning/implementing/validating 的 issue，通过 updatedAt 判断是否超过 30 分钟未更新。超时的 issue 回退到 harness:new 或标记 harness:blocked。', files: 'scripts/patrol.sh' },
+  'S3': { batch: 'batch3', fix: 'evaluator SKILL 在标记 harness:blocked 时，同时在 issue 上 @mention 仓库 owner，并添加 needs-attention label。', files: 'skills/evaluator/SKILL.md' },
+  'S4': { batch: 'batch3', fix: 'plan-review 状态增加 24h 超时提醒：orchestration 检查 updatedAt，超时后自动 comment 提醒。', files: 'skills/orchestration/SKILL.md' },
+  'S5': { batch: 'batch3', fix: 'evaluator SKILL 创建 PR 时在描述中加入 Closes #N（N 为父 issue 号），让 GitHub 在 PR merge 后自动关闭 issue。', files: 'skills/evaluator/SKILL.md' },
+  'S6': { batch: 'batch2', fix: '所有 SKILL 中写 harness:meta comment 的步骤统一改为：先用 gh issue view 查找已有的 harness:meta comment，如果存在则用 gh api 编辑该 comment，否则才创建新 comment。', files: 'skills/orchestration/SKILL.md, skills/evaluator/SKILL.md, skills/generator/SKILL.md, skills/planner/SKILL.md' },
+
+  // ── patrol.sh ──
+  'P1': { batch: 'batch1', fix: 'patrol.sh 创建 worktree 前校验当前分支：git -C $WT_DIR branch --show-current 是否等于 $BRANCH，不匹配则 git worktree remove + 重新创建。同时清理旧的多分支模式遗留 worktree。', files: 'scripts/patrol.sh' },
+  'P2': { batch: 'batch2', fix: 'patrol.sh dispatch 阶段：claude -p 执行后检查 exit code 和输出 JSON 中的 subtype 字段。失败时归档到 $WORK_DIR/archive/failed/ 而非 archive/，不算 "已处理"，下轮可重试。', files: 'scripts/patrol.sh' },
+  'P3': { batch: 'batch3', fix: 'Phase 2 入口增加 JSON 校验：jq . "$QUEUE" > /dev/null 2>&1。校验失败时报错并保留 queue 文件。', files: 'scripts/patrol.sh' },
+  'P4': { batch: 'batch2', fix: '给每个 claude -p 调用包裹 timeout 命令：timeout 1800 claude -p ...（30 分钟硬限）。超时后标记该任务为 failed，继续执行下一个。', files: 'scripts/patrol.sh' },
+  'P5': { batch: 'batch3', fix: 'patrol.sh 在每轮结束时增加 cleanup 阶段：列出 $WORK_DIR/worktrees/ 下所有目录，对应的 issue 如果已 CLOSED 且 label 为 harness:done 或 harness:blocked，自动 git worktree remove。', files: 'scripts/patrol.sh' },
+  'P6': { batch: 'batch3', fix: '精简各 SKILL.md 到 100 行以内核心指令。patrol.sh 调用 claude -p 时考虑加 --no-hooks 禁用非必要 hooks 以节省 context window。', files: 'skills/*/SKILL.md, scripts/patrol.sh' },
+  'P7': { batch: 'batch1', fix: 'patrol.sh 中 claude -p 的管道改为进程替换写法避免 tee 残留：改为 claude -p ... > >(tee $LOG) 2>&1，或者先写文件后 cat。同时在管道完成后增加 kill 残留 tee 的逻辑。', files: 'scripts/patrol.sh' },
+
+  // ── Orchestration ──
+  'O1': { batch: 'batch3', fix: 'orchestration SKILL 额外查询 --state closed 的 harness issue，如果发现 CLOSED 但 label 仍是 harness:implementing/validating 的 issue，标记异常并在 dispatch queue 中报告。', files: 'skills/orchestration/SKILL.md' },
+  'O2': { batch: 'batch3', fix: 'orchestration SKILL 搜索子 issue 时使用宽松模式（多种格式：parent: #N, parent:#N, Parent: #N），或改用 GitHub 的 sub-issue/tasklist 原生语法。', files: 'skills/orchestration/SKILL.md' },
+  'O3': { batch: 'batch3', fix: '依赖检查需要区分"从未完成"和"完成后被 reopen"：reopen 时只 reopen 直接失败的子 issue，不影响已关闭的依赖链。', files: 'skills/orchestration/SKILL.md' },
+  'O4': { batch: 'batch3', fix: 'orchestration SKILL 增加调度限流：每轮最多派发 1 个 generator 任务，按优先级排序（最早创建的 issue 优先）。', files: 'skills/orchestration/SKILL.md' },
+  'O5': { batch: 'batch1', fix: '1) 所有写 harness:meta comment 的 SKILL 改为先搜索已有 meta comment 并编辑，而非追加新 comment。2) orchestration SKILL 增加 anti-rollback 规则：当 label 已是 validating 且有新 commit（通过 last_generator_at 判断），不读取旧 evaluator_result，直接派发 evaluator。', files: 'skills/orchestration/SKILL.md, skills/evaluator/SKILL.md, skills/generator/SKILL.md, skills/planner/SKILL.md' },
+
+  // ── Planner ──
+  'PL1': { batch: 'batch2', fix: 'planner SKILL.md 开头增加硬约束："你收到的 $ISSUE 就是你要规划的目标 issue。如果该 issue body 中有 parent: #N 字段，说明它是子 issue —— 只为这个子 issue 做内联执行计划，不要去读取或规划父 issue。"', files: 'skills/planner/SKILL.md' },
+  'PL2': { batch: 'batch3', fix: 'Planner 先切父 issue label 到 implementing，再创建子 issue；或子 issue 创建时用 harness:pending（非触发状态），最后统一切 harness:new。', files: 'skills/planner/SKILL.md' },
+  'PL3': { batch: 'batch3', fix: 'Orchestration 增加循环依赖检测：构建 DAG 时检查是否有环，发现环时将相关子 issue 标记为 harness:blocked 并报告。', files: 'skills/orchestration/SKILL.md' },
+
+  // ── Generator ──
+  'G1': { batch: 'batch1', fix: '一次性迁移：将旧 harness/issue-{子issue} 分支的代码 cherry-pick 或 merge 到新 harness/issue-{父issue} 分支。长期修复配合 P1 的 patrol.sh 分支校验。', files: 'scripts/patrol.sh' },
+  'G2': { batch: 'batch1', fix: 'Generator SKILL 明确：close 子 issue 时必须同时执行 gh issue edit --remove-label harness:implementing --add-label harness:done。在 SKILL 的完成步骤中加入此指令。', files: 'skills/generator/SKILL.md' },
+  'G3': { batch: 'batch3', fix: 'Evaluator 反馈使用固定标记 <!-- harness:feedback -->，generator 用 jq 精确提取最新一条反馈 comment。', files: 'skills/evaluator/SKILL.md, skills/generator/SKILL.md' },
+  'G4': { batch: 'batch3', fix: 'Generator SKILL 将 git add -A 改为 git add 指定文件（只添加本次修改的文件）；或 patrol.sh 在创建 worktree 后自动从目标项目复制 .gitignore。', files: 'skills/generator/SKILL.md' },
+
+  // ── Evaluator ──
+  'E1': { batch: 'batch1', fix: 'evaluator SKILL 增加分支 fallback：先检查 dispatch queue 指定的分支是否存在且有 diff，如果不存在则搜索 harness/issue-* 中有 diff 的分支作为 fallback。', files: 'skills/evaluator/SKILL.md' },
+  'E2': { batch: 'batch3', fix: 'patrol.sh 在调用 evaluator 的 claude -p 时，设置环境变量 PYTHONPATH=$HARNESS_DIR:$PYTHONPATH，确保 engine/ 模块可被 import。', files: 'scripts/patrol.sh' },
+  'E3': { batch: 'batch3', fix: 'evaluator SKILL 在 merge 前先检查仓库是否启用 auto-merge（gh api repos/{owner}/{repo} --jq .allow_auto_merge）。如果未启用，直接用 gh pr merge --squash（无 --auto），失败则记录在报告中交给人工。', files: 'skills/evaluator/SKILL.md' },
+  'E4': { batch: 'batch3', fix: '所有 SKILL 中 label 操作必须使用完整名称（始终带 harness: 前缀），SKILL 中列出所有合法 label 名称作为参考。', files: 'skills/orchestration/SKILL.md, skills/evaluator/SKILL.md, skills/generator/SKILL.md' },
+};
+
+// Inject checkbox + per-row feedback column into each per-layer table at page load
+function injectCheckboxes() {
+  // Scan all tables
+  document.querySelectorAll('table').forEach(table => {
+    if (table.id === 'fix-table') return; // skip placeholder
+    const headerRow = table.querySelector('thead tr');
+    if (!headerRow) return;
+    const firstTh = headerRow.querySelector('th');
+    if (!firstTh || !/ID/.test(firstTh.textContent)) return;
+
+    // Add checkbox header (at start)
+    const checkTh = document.createElement('th');
+    checkTh.style.width = '30px';
+    checkTh.innerHTML = '<input type="checkbox" class="table-master" title="全选本表">';
+    headerRow.insertBefore(checkTh, firstTh);
+
+    // Add feedback header (at end)
+    const fbTh = document.createElement('th');
+    fbTh.style.width = '200px';
+    fbTh.textContent = '修改意见';
+    headerRow.appendChild(fbTh);
+
+    // Process body rows
+    table.querySelectorAll('tbody tr').forEach(tr => {
+      const strongInId = tr.querySelector('td strong');
+      if (!strongInId) return;
+      const id = strongInId.textContent.trim();
+      const data = FIX_DATA[id];
+
+      // Prepend checkbox cell
+      const checkTd = document.createElement('td');
+      if (data) {
+        tr.dataset.batch = data.batch;
+        tr.dataset.id = id;
+        tr.dataset.fix = data.fix;
+        tr.dataset.files = data.files;
+        checkTd.innerHTML = '<input type="checkbox" class="fix-check">';
+      } else {
+        checkTd.innerHTML = '<span style="color:var(--muted);font-size:0.7rem;">—</span>';
+      }
+      tr.insertBefore(checkTd, tr.firstChild);
+
+      // Append feedback cell
+      const fbTd = document.createElement('td');
+      if (data) {
+        fbTd.innerHTML = '<textarea class="row-feedback" rows="3" placeholder="对该项的调整意见..." style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;padding:0.4rem 0.5rem;font-family:inherit;font-size:0.78rem;line-height:1.4;resize:vertical;box-sizing:border-box;"></textarea>';
+      } else {
+        fbTd.innerHTML = '<span style="color:var(--muted);font-size:0.7rem;">—</span>';
+      }
+      tr.appendChild(fbTd);
+    });
+
+    // Master checkbox per-table wiring
+    const master = checkTh.querySelector('input');
+    master.addEventListener('change', () => {
+      table.querySelectorAll('tbody .fix-check').forEach(c => c.checked = master.checked);
+      updateCount();
+    });
+  });
+
+  // Auto-check a row when its feedback gets non-empty text
+  document.addEventListener('input', function(e) {
+    if (e.target.classList.contains('row-feedback')) {
+      const tr = e.target.closest('tr');
+      const cb = tr?.querySelector('.fix-check');
+      if (cb && e.target.value.trim() && !cb.checked) {
+        cb.checked = true;
+        updateCount();
+      }
+    }
+  });
+}
+
+function getChecks() { return document.querySelectorAll('.fix-check'); }
+
+function updateCount() {
+  const n = [...getChecks()].filter(c => c.checked).length;
+  document.getElementById('selected-count').textContent = '已选 ' + n + ' 项';
+  // Update per-table masters
+  document.querySelectorAll('table').forEach(table => {
+    const master = table.querySelector('.table-master');
+    if (!master) return;
+    const checks = [...table.querySelectorAll('.fix-check')];
+    const checked = checks.filter(c => c.checked).length;
+    master.checked = checked === checks.length && checks.length > 0;
+    master.indeterminate = checked > 0 && checked < checks.length;
+  });
+}
+
+function selectAll() {
+  getChecks().forEach(c => c.checked = true);
+  updateCount();
+}
+
+function selectNone() {
+  getChecks().forEach(c => c.checked = false);
+  updateCount();
+  document.getElementById('prompt-area').style.display = 'none';
+}
+
+function selectBatch(batch) {
+  getChecks().forEach(c => c.checked = false);
+  document.querySelectorAll('tr[data-batch="' + batch + '"] .fix-check').forEach(c => c.checked = true);
+  updateCount();
+}
+
+document.addEventListener('change', function(e) {
+  if (e.target.classList.contains('fix-check')) updateCount();
+});
+
+function generatePrompt() {
+  const rows = [...document.querySelectorAll('tr[data-id]')].filter(
+    r => r.querySelector('.fix-check')?.checked
+  );
+  if (rows.length === 0) {
+    alert('请先勾选要修复的项');
+    return;
+  }
+
+  // Group by file
+  const fileMap = {};
+  const items = rows.map(r => {
+    const id = r.dataset.id;
+    const fix = r.dataset.fix;
+    const files = r.dataset.files.split(',').map(f => f.trim());
+    const rowFeedback = r.querySelector('.row-feedback')?.value.trim() || '';
+    files.forEach(f => { fileMap[f] = fileMap[f] || []; fileMap[f].push(id); });
+    return { id, fix, files, rowFeedback };
+  });
+
+  const fileList = Object.keys(fileMap).sort();
+
+  let prompt = '根据 docs/preflight-audit.html 审计文档，修复以下 ' + items.length + ' 个问题：\n\n';
+
+  items.forEach((item, i) => {
+    prompt += (i + 1) + '. **' + item.id + '**: ' + item.fix + '\n';
+    if (item.rowFeedback) {
+      prompt += '   > **调整意见（以此为准）**: ' + item.rowFeedback.replace(/\n/g, '\n   > ') + '\n';
+    }
+  });
+
+  prompt += '\n涉及文件：\n';
+  fileList.forEach(f => {
+    prompt += '- `' + f + '` (' + fileMap[f].join(', ') + ')\n';
+  });
+
+  const feedback = document.getElementById('extra-feedback').value.trim();
+  if (feedback) {
+    prompt += '\n补充反馈与方案调整（以此为准，覆盖上面的默认建议）：\n';
+    prompt += feedback + '\n';
+  }
+
+  prompt += '\n要求：\n';
+  prompt += '- 逐个修复，每修完一个跑 `python3 -m pytest tests/ -v` 确认不破坏现有测试\n';
+  prompt += '- 修改 SKILL.md 时保持指令简洁，不超过原有行数的 120%\n';
+  prompt += '- 修改 patrol.sh 时确保 macOS bash 兼容性（无 bash 4+ 特性）\n';
+  prompt += '- 如果补充反馈与默认建议冲突，以补充反馈为准\n';
+  prompt += '- 完成后更新 docs/preflight-audit.html 对应行的 status 字段，并用浏览器打开确认';
+
+  document.getElementById('prompt-output').textContent = prompt;
+  document.getElementById('prompt-area').style.display = 'block';
+  document.getElementById('prompt-area').scrollIntoView({ behavior: 'smooth' });
+}
+
+function copyPrompt() {
+  const text = document.getElementById('prompt-output').textContent;
+  navigator.clipboard.writeText(text).then(() => {
+    const ok = document.getElementById('copy-ok');
+    ok.style.opacity = '1';
+    setTimeout(() => ok.style.opacity = '0', 2000);
+  });
+}
+
+// Init on DOM ready
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', () => { injectCheckboxes(); updateCount(); });
+} else {
+  injectCheckboxes();
+  updateCount();
+}
+</script>
+
+<div class="footer">
+  <p>Generated: 2026-04-09 &bull; ClawHarness Pre-flight Audit v1.1 &bull; 基于 11 轮试运行实际数据 + 穷举推演（Round 8-11 新增 O5、P7，更新 P1/G1/E1/G2 状态）</p>
+</div>
+
+</body>
+</html>

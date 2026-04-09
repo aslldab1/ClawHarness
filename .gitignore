@@ -11,3 +11,5 @@ htmlcov/
 .env
 .venv/
 workspace/
+.playwright-mcp/
+issue-*.png
