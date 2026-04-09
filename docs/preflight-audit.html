@@ -91,8 +91,8 @@
 <!-- Summary -->
 <div class="summary">
   <div class="card red"><div class="num">7</div><div class="label">Critical (卡死)</div></div>
-  <div class="card orange"><div class="num">14</div><div class="label">Warning (浪费/数据不一致)</div></div>
-  <div class="card green"><div class="num">9</div><div class="label">已验证/已修复</div></div>
+  <div class="card orange"><div class="num">13</div><div class="label">Warning (浪费/数据不一致)</div></div>
+  <div class="card green"><div class="num">10</div><div class="label">已验证/已修复</div></div>
   <div class="card blue"><div class="num">4</div><div class="label">层级覆盖</div></div>
 </div>
 
@@ -401,7 +401,7 @@
     <tr>
       <td><strong>P7</strong></td>
       <td><span class="risk risk-warn">WARNING</span></td>
-      <td><span class="status status-active">已验证</span></td>
+      <td><span class="status status-mitigated">已修复</span></td>
       <td><strong>orphaned <code>tee</code> 进程阻塞 patrol 完成</strong></td>
       <td class="impact">
         <code>claude -p ... | tee "$LOG"</code> 管道中，<code>claude</code> 退出后 <code>tee</code> 不一定随之终止。
@@ -416,9 +416,11 @@
         需要手动 kill 才能恢复
       </td>
       <td class="impact">
-        方案 1：改用重定向代替管道 — <code>claude -p ... > >(tee "$LOG") 2>&1</code> 或直接 <code>claude -p ... 2>&1 | tee "$LOG"</code> 加 <code>set -o pipefail</code>。<br>
-        方案 2：用 <code>script</code> 命令替代 <code>tee</code>。<br>
-        方案 3：在管道完成后显式 kill 残留 tee 进程 — <code>TEE_PID=$!; wait $CLAUDE_PID; kill $TEE_PID 2>/dev/null</code>。
+        <strong>已修复</strong>：所有 4 处 <code>claude -p ... | tee "$LOG"</code>
+        改为直接文件重定向 <code>claude -p ... &gt; "$LOG" 2&gt;&amp;1</code>，
+        彻底消除 tee 进程残留风险。patrol 由 cron 触发本来就不需要实时控制台输出，
+        日志文件用 <code>tail -f $LOG</code> 跟随即可。每个 dispatch 前打印一行
+        "log -&gt; $LOG (tail -f to follow)" 提示路径。
       </td>
     </tr>
   </tbody>

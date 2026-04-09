@@ -109,6 +109,9 @@ ORCH_LOG="$WORK_DIR/logs/orchestration-$TS.log"
 echo "[patrol] Phase 1: Orchestration ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
 
 # Orchestration 在隔离的 work-dir 中运行，CLAUDE.md 已 copy 到位
+# 直接 file redirect 而非 | tee — 避免 tee 进程在 claude -p 退出后未及时
+# 收到 EOF 而残留卡死 patrol 进程 (P7 修复)。需要实时输出请 `tail -f $LOG`。
+echo "[patrol] orchestration log -> $ORCH_LOG (tail -f to follow)"
 (cd "$WORK_DIR" && claude -p --dangerously-skip-permissions "$(strip_frontmatter "$ORCH_SKILL")
 
 repo: $REPO
@@ -116,7 +119,7 @@ project_dir: $PROJECT_DIR
 work_dir: $WORK_DIR" \
   --model opus \
   --verbose --output-format stream-json \
-  ) | tee "$ORCH_LOG"
+  ) > "$ORCH_LOG" 2>&1 || echo "[patrol] WARNING: orchestration exited non-zero"
 
 QUEUE="$WORK_DIR/dispatch-queue.json"
 if [[ ! -f "$QUEUE" ]] || [[ "$(jq length "$QUEUE" 2>/dev/null)" == "0" ]]; then
@@ -158,10 +161,11 @@ issue: $ISSUE"
       [[ -n "$HUMAN_FEEDBACK" ]] && PLANNER_PROMPT="$PLANNER_PROMPT
 human_feedback: $HUMAN_FEEDBACK"
 
+      echo "[patrol] planner log -> $LOG (tail -f to follow)"
       (cd "$PROJECT_DIR" && claude -p --dangerously-skip-permissions "$PLANNER_PROMPT" \
         --model "$MODEL" \
         --verbose --output-format stream-json \
-        ) | tee "$LOG" || echo "[patrol] WARNING: planner exited non-zero for #$ISSUE"
+        ) > "$LOG" 2>&1 || echo "[patrol] WARNING: planner exited non-zero for #$ISSUE"
       ;;
 
     generator)
@@ -175,10 +179,11 @@ issue: ${CHILD:-$ISSUE}"
       [[ -n "$HUMAN_FEEDBACK" ]] && GENERATOR_PROMPT="$GENERATOR_PROMPT
 human_feedback: $HUMAN_FEEDBACK"
 
+      echo "[patrol] generator log -> $LOG (tail -f to follow)"
       (cd "$WT_DIR" && claude -p --dangerously-skip-permissions "$GENERATOR_PROMPT" \
         --model "$MODEL" \
         --verbose --output-format stream-json \
-        ) | tee "$LOG" || echo "[patrol] WARNING: generator exited non-zero for #${CHILD:-$ISSUE}"
+        ) > "$LOG" 2>&1 || echo "[patrol] WARNING: generator exited non-zero for #${CHILD:-$ISSUE}"
       ;;
 
     evaluator)
@@ -187,6 +192,7 @@ human_feedback: $HUMAN_FEEDBACK"
       ensure_worktree "$WT_DIR" "$BRANCH"
       CWD="$WT_DIR"
       [[ ! -d "$CWD" ]] && CWD="$PROJECT_DIR"
+      echo "[patrol] evaluator log -> $LOG (tail -f to follow)"
       (cd "$CWD" && claude -p --dangerously-skip-permissions "$(strip_frontmatter "$SKILL_FILE")
 
 repo: $REPO
@@ -194,7 +200,7 @@ issue: $ISSUE
 branch: $BRANCH" \
         --model "$MODEL" \
         --verbose --output-format stream-json \
-        ) | tee "$LOG" || echo "[patrol] WARNING: evaluator exited non-zero for #$ISSUE"
+        ) > "$LOG" 2>&1 || echo "[patrol] WARNING: evaluator exited non-zero for #$ISSUE"
       ;;
 
     *)
