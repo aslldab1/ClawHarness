@@ -90,9 +90,9 @@
 
 <!-- Summary -->
 <div class="summary">
-  <div class="card red"><div class="num">7</div><div class="label">Critical (卡死)</div></div>
+  <div class="card red"><div class="num">5</div><div class="label">Critical (卡死)</div></div>
   <div class="card orange"><div class="num">13</div><div class="label">Warning (浪费/数据不一致)</div></div>
-  <div class="card green"><div class="num">10</div><div class="label">已验证/已修复</div></div>
+  <div class="card green"><div class="num">12</div><div class="label">已验证/已修复</div></div>
   <div class="card blue"><div class="num">4</div><div class="label">层级覆盖</div></div>
 </div>
 
@@ -288,7 +288,7 @@
     <tr>
       <td><strong>P1</strong></td>
       <td><span class="risk risk-critical">CRITICAL</span></td>
-      <td><span class="status status-mitigated">已验证</span></td>
+      <td><span class="status status-mitigated">已修复</span></td>
       <td><strong>worktree 已存在但分支不匹配</strong></td>
       <td class="impact">
         从多分支模式（<code>harness/issue-{子issue}</code>）切换到单分支模式（<code>harness/issue-{父issue}</code>）后，
@@ -300,10 +300,10 @@
       </td>
       <td class="impact">Generator 代码提交到错误分支；Evaluator diff 的 base 不对；merge 目标错误</td>
       <td class="impact">
-        <strong>已临时修复</strong>：手动 merge 旧分支到新分支。<br>
-        <strong>需长期修复</strong>：patrol.sh 在进入 worktree 前验证当前分支：
-        <code>git -C "$WT_DIR" branch --show-current</code> 是否等于 <code>$BRANCH</code>。
-        不匹配则 <code>git worktree remove</code> + 重新创建。
+        <strong>已修复</strong>：<code>scripts/patrol.sh</code> 增加 <code>ensure_worktree()</code> helper —
+        进入 worktree 前用 <code>git -C "$wt_dir" branch --show-current</code> 校验分支，
+        不匹配则 <code>git worktree remove --force</code> + <code>git worktree add</code> 重建。
+        Generator / Evaluator 的所有 dispatch 入口都已统一调用此函数。
       </td>
     </tr>
     <tr>
@@ -626,7 +626,7 @@
     <tr>
       <td><strong>G1</strong></td>
       <td><span class="risk risk-critical">CRITICAL</span></td>
-      <td><span class="status status-mitigated">已验证</span></td>
+      <td><span class="status status-mitigated">已修复</span></td>
       <td><strong>Generator 在错误的 worktree/分支上工作</strong></td>
       <td class="impact">
         这是 P1 的下游后果。旧 worktree <code>issue-88</code> ~ <code>issue-91</code> 存在且指向各自旧分支。
@@ -640,8 +640,10 @@
         如果 evaluator 也在新的空分支上验收，会发现什么代码都没有。
       </td>
       <td class="impact">
-        <strong>一次性迁移</strong>：将旧分支的代码 cherry-pick 或 merge 到新分支。<br>
-        <strong>长期修复</strong>：patrol.sh 在创建 worktree 前检查旧 worktree 并迁移。
+        <strong>已修复</strong>：随 P1 的 <code>ensure_worktree()</code> helper 一起解决 —
+        Generator dispatch 入口在进入 worktree 前会强制对齐到 dispatch queue 指定的分支，
+        分支不匹配会先 <code>git worktree remove --force</code> 再以正确分支重建，
+        不会再出现 generator 在意外分支上工作的情况。
       </td>
     </tr>
     <tr>
