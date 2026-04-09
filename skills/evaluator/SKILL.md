@@ -31,9 +31,34 @@ gh issue comment $ISSUE --repo $REPO --body '🔍 Evaluator 开始验收'
 
 ### 2. 获取 Diff
 
+**先校验 dispatch queue 指定的 `$BRANCH` 是否真的有 diff**。如果该分支不存在或与 main 没有任何 diff（generator 失败、worktree 漂移、Round 8 类问题），尝试 fallback：
+
 ```bash
-git diff main...$BRANCH
+# 主路径
+DIFF=$(git diff main...$BRANCH 2>/dev/null)
+
+# Fallback: 如果指定分支不存在 / 没有 diff，搜索 harness/issue-* 中实际有 diff 的分支
+if [[ -z "$DIFF" ]]; then
+  echo "[evaluator] WARN: $BRANCH has no diff vs main, searching fallback branches"
+  for CANDIDATE in $(git branch -a --list 'harness/issue-*' | sed 's|^[* ]*||;s|^remotes/origin/||' | sort -u); do
+    CANDIDATE_DIFF=$(git diff main...$CANDIDATE 2>/dev/null)
+    if [[ -n "$CANDIDATE_DIFF" ]]; then
+      echo "[evaluator] Using fallback branch: $CANDIDATE"
+      BRANCH=$CANDIDATE
+      DIFF=$CANDIDATE_DIFF
+      break
+    fi
+  done
+fi
+
+# 仍然空 = generator 完全失败 → Layer A 直接 FAIL
+if [[ -z "$DIFF" ]]; then
+  echo "[evaluator] ERROR: no harness branch has any diff vs main, marking validation FAIL"
+  # 跳过 Layer A/B，直接进入 step 8 触发 implementing 重试
+fi
 ```
+
+**重要**：fallback 找到的分支必须在后续 step 中始终使用 `$BRANCH` 引用 — 不要写死 `harness/issue-$ISSUE`，否则推送 / Draft PR / smoke service 都会指向错的分支。
 
 ### 3. Layer A — 项目级规则验证
 
