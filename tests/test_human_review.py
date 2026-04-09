@@ -196,3 +196,55 @@ class TestParseReasonTruncation:
         d = parse_review_comments([_comment(10, "/approve")], last_acked_id=0, reject_streak=0)
         assert d.command == "/approve"
         assert d.reason is None
+
+
+class TestParseRejectStreakEscalation:
+    def test_reject_streak_increments(self):
+        d = parse_review_comments(
+            [_comment(10, "/reject fix X")],
+            last_acked_id=0,
+            reject_streak=0,
+        )
+        assert d.command == "/reject"
+        assert d.new_reject_streak == 1
+        assert d.auto_escalated is False
+
+    def test_second_reject_increments_to_2(self):
+        d = parse_review_comments(
+            [_comment(10, "/reject still broken")],
+            last_acked_id=0,
+            reject_streak=1,
+        )
+        assert d.command == "/reject"
+        assert d.new_reject_streak == 2
+        assert d.auto_escalated is False
+
+    def test_third_reject_escalates_to_replan(self):
+        d = parse_review_comments(
+            [_comment(10, "/reject still still broken")],
+            last_acked_id=0,
+            reject_streak=2,
+        )
+        assert d.command == "/replan"
+        assert d.new_reject_streak == 0  # replan resets
+        assert d.auto_escalated is True
+        assert d.reason == "still still broken"
+
+    def test_approve_resets_streak(self):
+        d = parse_review_comments(
+            [_comment(10, "/approve ok")],
+            last_acked_id=0,
+            reject_streak=5,
+        )
+        assert d.command == "/approve"
+        assert d.new_reject_streak == 0
+
+    def test_explicit_replan_resets_streak(self):
+        d = parse_review_comments(
+            [_comment(10, "/replan redo")],
+            last_acked_id=0,
+            reject_streak=1,
+        )
+        assert d.command == "/replan"
+        assert d.new_reject_streak == 0
+        assert d.auto_escalated is False  # explicit, not escalated
