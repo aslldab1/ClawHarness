@@ -47,7 +47,7 @@ class ReviewDecision:
 def parse_review_comments(
     comments: list[dict],
     *,
-    last_acked_id: int,
+    last_acked_id: int | None,
     reject_streak: int,
 ) -> ReviewDecision:
     """Scan GitHub issue comments for a slash command from a collaborator.
@@ -65,7 +65,7 @@ def parse_review_comments(
 
     for c in sorted_comments:
         comment_id = int(c.get("id") or 0)
-        if comment_id <= last_acked_id:
+        if last_acked_id is not None and comment_id <= last_acked_id:
             continue
 
         if not _is_from_collaborator(c):
@@ -159,9 +159,11 @@ def _cli_parse(stdin_text: str) -> str:
         }
     """
     payload = json.loads(stdin_text)
+    raw_acked = payload.get("last_acked_id")
+    last_acked_id = int(raw_acked) if raw_acked is not None else None
     decision = parse_review_comments(
         comments=payload.get("comments", []),
-        last_acked_id=int(payload.get("last_acked_id", 0)),
+        last_acked_id=last_acked_id,
         reject_streak=int(payload.get("reject_streak", 0)),
     )
     return decision.to_json()
