@@ -133,6 +133,7 @@ jq -c '.[]' "$QUEUE" | while read -r entry; do
   MODEL=$(echo "$entry" | jq -r '.model // "sonnet"')
   CHILD=$(echo "$entry" | jq -r '.child_issue // empty')
   BRANCH=$(echo "$entry" | jq -r '.branch // empty')
+  HUMAN_FEEDBACK=$(echo "$entry" | jq -r '.human_feedback // empty')
   # 单分支模式：所有子 issue 共用父 issue 的分支
   # Fallback: branch 名基于父 issue（而非子 issue）
   [[ -z "$BRANCH" ]] && BRANCH="harness/issue-${ISSUE}"
@@ -150,10 +151,14 @@ jq -c '.[]' "$QUEUE" | while read -r entry; do
 
   case $SKILL in
     planner)
-      (cd "$PROJECT_DIR" && claude -p --dangerously-skip-permissions "$(strip_frontmatter "$SKILL_FILE")
+      PLANNER_PROMPT="$(strip_frontmatter "$SKILL_FILE")
 
 repo: $REPO
-issue: $ISSUE" \
+issue: $ISSUE"
+      [[ -n "$HUMAN_FEEDBACK" ]] && PLANNER_PROMPT="$PLANNER_PROMPT
+human_feedback: $HUMAN_FEEDBACK"
+
+      (cd "$PROJECT_DIR" && claude -p --dangerously-skip-permissions "$PLANNER_PROMPT" \
         --model "$MODEL" \
         --verbose --output-format stream-json \
         ) | tee "$LOG" || echo "[patrol] WARNING: planner exited non-zero for #$ISSUE"
@@ -163,10 +168,14 @@ issue: $ISSUE" \
       # 单分支模式：worktree 以父 issue 命名，所有子 issue 共用
       WT_DIR="$WORK_DIR/worktrees/issue-${ISSUE}"
       ensure_worktree "$WT_DIR" "$BRANCH"
-      (cd "$WT_DIR" && claude -p --dangerously-skip-permissions "$(strip_frontmatter "$SKILL_FILE")
+      GENERATOR_PROMPT="$(strip_frontmatter "$SKILL_FILE")
 
 repo: $REPO
-issue: ${CHILD:-$ISSUE}" \
+issue: ${CHILD:-$ISSUE}"
+      [[ -n "$HUMAN_FEEDBACK" ]] && GENERATOR_PROMPT="$GENERATOR_PROMPT
+human_feedback: $HUMAN_FEEDBACK"
+
+      (cd "$WT_DIR" && claude -p --dangerously-skip-permissions "$GENERATOR_PROMPT" \
         --model "$MODEL" \
         --verbose --output-format stream-json \
         ) | tee "$LOG" || echo "[patrol] WARNING: generator exited non-zero for #${CHILD:-$ISSUE}"
