@@ -77,3 +77,30 @@ class TestParseBasic:
         assert d.command == "/replan"
         assert d.reason == "whole design is wrong"
         assert d.new_reject_streak == 0
+
+
+class TestParseIdempotence:
+    def test_skip_acked_comments(self):
+        comments = [
+            _comment(5, "/approve"),   # already acked
+            _comment(10, "/reject later fix"),
+        ]
+        d = parse_review_comments(comments, last_acked_id=5, reject_streak=0)
+        assert d.command == "/reject"
+        assert d.ack_comment_id == 10
+
+    def test_take_smallest_id_greater_than_ack(self):
+        comments = [
+            _comment(20, "/replan big redo"),
+            _comment(15, "/reject small fix"),
+            _comment(25, "/approve done"),
+        ]
+        # All three have id > 10, should pick id=15 (smallest unacked slash)
+        d = parse_review_comments(comments, last_acked_id=10, reject_streak=0)
+        assert d.command == "/reject"
+        assert d.ack_comment_id == 15
+
+    def test_noop_when_only_acked_comments(self):
+        comments = [_comment(5, "/approve")]
+        d = parse_review_comments(comments, last_acked_id=5, reject_streak=0)
+        assert d.command is None
