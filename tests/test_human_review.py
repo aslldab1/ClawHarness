@@ -1,10 +1,11 @@
 """Tests for engine.human_review — slash command parser for harness:human-review."""
 from __future__ import annotations
 
-import pytest
+import json
+import subprocess
+import sys
 
-from engine.human_review import ReviewDecision
-from engine.human_review import parse_review_comments
+from engine.human_review import ReviewDecision, parse_review_comments
 
 
 def _comment(id: int, body: str, assoc: str = "OWNER") -> dict:
@@ -248,3 +249,54 @@ class TestParseRejectStreakEscalation:
         assert d.command == "/replan"
         assert d.new_reject_streak == 0
         assert d.auto_escalated is False  # explicit, not escalated
+
+
+class TestCLI:
+    def test_cli_parse_from_stdin_json(self):
+        """CLI reads comments+context from stdin JSON, prints decision JSON."""
+        input_payload = {
+            "comments": [
+                {
+                    "id": 10,
+                    "body": "/approve all good",
+                    "authorAssociation": "OWNER",
+                    "author": {"login": "me", "is_bot": False},
+                }
+            ],
+            "last_acked_id": 0,
+            "reject_streak": 0,
+        }
+        result = subprocess.run(
+            [sys.executable, "-m", "engine.human_review", "parse"],
+            input=json.dumps(input_payload),
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0
+        out = json.loads(result.stdout.strip())
+        assert out["command"] == "/approve"
+        assert out["ack_comment_id"] == 10
+        assert out["reason"] == "all good"
+
+    def test_cli_noop_when_no_new_comments(self):
+        input_payload = {
+            "comments": [
+                {
+                    "id": 5,
+                    "body": "/approve",
+                    "authorAssociation": "OWNER",
+                    "author": {"login": "me", "is_bot": False},
+                }
+            ],
+            "last_acked_id": 5,
+            "reject_streak": 0,
+        }
+        result = subprocess.run(
+            [sys.executable, "-m", "engine.human_review", "parse"],
+            input=json.dumps(input_payload),
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0
+        out = json.loads(result.stdout.strip())
+        assert out["command"] is None

@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass
 
-
 VALID_COMMANDS = ("/approve", "/reject", "/replan")
 REASON_MAX_LEN = 2000
 REJECT_STREAK_ESCALATION_THRESHOLD = 2
@@ -147,3 +146,42 @@ def _next_reject_streak(command: str, current: int) -> int:
         return current + 1
     # /approve and /replan both reset
     return 0
+
+
+def _cli_parse(stdin_text: str) -> str:
+    """Read stdin JSON payload, return decision JSON string.
+
+    Input shape:
+        {
+            "comments": [<gh comment dict>, ...],
+            "last_acked_id": int,
+            "reject_streak": int
+        }
+    """
+    payload = json.loads(stdin_text)
+    decision = parse_review_comments(
+        comments=payload.get("comments", []),
+        last_acked_id=int(payload.get("last_acked_id", 0)),
+        reject_streak=int(payload.get("reject_streak", 0)),
+    )
+    return decision.to_json()
+
+
+def main(argv: list[str] | None = None) -> int:
+    import sys
+    args = argv if argv is not None else sys.argv[1:]
+
+    if not args or args[0] != "parse":
+        print(
+            "Usage: python3 -m engine.human_review parse < payload.json",
+            file=sys.stderr,
+        )
+        return 2
+
+    stdin_text = sys.stdin.read()
+    print(_cli_parse(stdin_text))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
