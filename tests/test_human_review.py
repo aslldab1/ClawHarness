@@ -132,3 +132,40 @@ class TestParseAuthorFilter:
             c = _comment(10, "/approve", assoc=assoc)
             d = parse_review_comments([c], last_acked_id=0, reject_streak=0)
             assert d.command == "/approve", f"{assoc} should be accepted"
+
+
+class TestParseInvalidSlash:
+    def test_typo_slash_skipped(self):
+        comments = [
+            _comment(10, "/approv looks ok"),  # typo
+            _comment(11, "/approve really"),
+        ]
+        d = parse_review_comments(comments, last_acked_id=0, reject_streak=0)
+        assert d.command == "/approve"
+        assert d.ack_comment_id == 11
+
+    def test_non_slash_skipped(self):
+        comments = [
+            _comment(10, "looks ok, nothing to fix"),
+            _comment(11, "/approve"),
+        ]
+        d = parse_review_comments(comments, last_acked_id=0, reject_streak=0)
+        assert d.command == "/approve"
+        assert d.ack_comment_id == 11
+
+    def test_slash_not_on_first_line_skipped(self):
+        comments = [_comment(10, "hi\n/approve")]
+        d = parse_review_comments(comments, last_acked_id=0, reject_streak=0)
+        assert d.command is None
+
+    def test_slash_with_leading_whitespace_skipped(self):
+        # Strict first-line check: "  /approve" after strip becomes "/approve"
+        # Decision: we DO accept leading whitespace because strip() normalises it
+        comments = [_comment(10, "  /approve  ")]
+        d = parse_review_comments(comments, last_acked_id=0, reject_streak=0)
+        assert d.command == "/approve"
+
+    def test_empty_body_skipped(self):
+        comments = [_comment(10, "")]
+        d = parse_review_comments(comments, last_acked_id=0, reject_streak=0)
+        assert d.command is None
