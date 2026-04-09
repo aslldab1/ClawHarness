@@ -169,3 +169,30 @@ class TestParseInvalidSlash:
         comments = [_comment(10, "")]
         d = parse_review_comments(comments, last_acked_id=0, reject_streak=0)
         assert d.command is None
+
+
+class TestParseReasonTruncation:
+    def test_reason_truncated_to_2000(self):
+        long = "x" * 3000
+        comments = [_comment(10, f"/replan {long}")]
+        d = parse_review_comments(comments, last_acked_id=0, reject_streak=0)
+        assert d.reason is not None
+        assert len(d.reason) == 2000 + len("...[truncated]")
+        assert d.reason.endswith("...[truncated]")
+
+    def test_reason_under_limit_not_truncated(self):
+        short = "x" * 500
+        comments = [_comment(10, f"/replan {short}")]
+        d = parse_review_comments(comments, last_acked_id=0, reject_streak=0)
+        assert d.reason == short
+        assert "truncated" not in (d.reason or "")
+
+    def test_reason_multiline_preserved(self):
+        body = "/replan first reason\nsecond line\nthird line"
+        d = parse_review_comments([_comment(10, body)], last_acked_id=0, reject_streak=0)
+        assert d.reason == "first reason\nsecond line\nthird line"
+
+    def test_reason_empty_when_only_slash(self):
+        d = parse_review_comments([_comment(10, "/approve")], last_acked_id=0, reject_streak=0)
+        assert d.command == "/approve"
+        assert d.reason is None
