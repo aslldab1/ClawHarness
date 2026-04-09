@@ -90,9 +90,9 @@
 
 <!-- Summary -->
 <div class="summary">
-  <div class="card red"><div class="num">9</div><div class="label">Critical (卡死)</div></div>
+  <div class="card red"><div class="num">7</div><div class="label">Critical (卡死)</div></div>
   <div class="card orange"><div class="num">15</div><div class="label">Warning (浪费/数据不一致)</div></div>
-  <div class="card green"><div class="num">6</div><div class="label">已验证/已修复</div></div>
+  <div class="card green"><div class="num">8</div><div class="label">已验证/已修复</div></div>
   <div class="card blue"><div class="num">4</div><div class="label">层级覆盖</div></div>
 </div>
 
@@ -182,7 +182,7 @@
     <tr>
       <td><strong>S2</strong></td>
       <td><span class="risk risk-critical">CRITICAL</span></td>
-      <td><span class="status status-latent">潜在</span></td>
+      <td><span class="status status-mitigated">已修复</span></td>
       <td><strong>planning 状态永久卡住</strong></td>
       <td class="impact">
         Planner 切换 label 到 <code>harness:planning</code> 后崩溃（context 溢出、API 限流、网络中断），
@@ -191,14 +191,16 @@
       </td>
       <td class="impact">该 issue 永远卡在 planning；如果是唯一的 issue，patrol 每轮空转</td>
       <td class="impact">
-        <strong>需要 patrol.sh 层面增加硬超时检测</strong>：检查 issue 的 <code>updatedAt</code>，
-        如果超过阈值还在 <code>planning/implementing/validating</code>，强制回退到 <code>new</code> 或标记 <code>blocked</code>。
+        <strong>已修复 (commit e8796e0)</strong>: <code>scripts/patrol.sh</code> 在 Phase 0 增加了硬超时扫描 —
+        每轮 patrol 都会用 <code>gh issue list</code> 查询所有 <code>planning/implementing/validating</code>
+        的 issue，对 <code>updatedAt</code> 超过 30 分钟的强制回退到 <code>harness:new</code> 并发评论说明。
+        这是 shell 层兜底，不依赖 LLM 是否记得修复 stale state。
       </td>
     </tr>
     <tr>
       <td><strong>S3</strong></td>
       <td><span class="risk risk-critical">CRITICAL</span></td>
-      <td><span class="status status-latent">潜在</span></td>
+      <td><span class="status status-mitigated">已修复</span></td>
       <td><strong>blocked 状态无出路</strong></td>
       <td class="impact">
         Issue 到达 <code>harness:blocked</code> 后，状态机没有自动恢复路径。
@@ -206,8 +208,11 @@
       </td>
       <td class="impact">Issue 静默挂起，可能数天无人知晓</td>
       <td class="impact">
-        <strong>需要通知机制</strong>：blocked 时在 issue 上 @mention 仓库 owner，
-        或创建 <code>needs-attention</code> label 配合 GitHub notification 设置。
+        <strong>已修复 (commit d606fc3)</strong>: <code>skills/evaluator/SKILL.md</code> 在切到 blocked 时
+        会先加 <code>harness:blocked</code> label，再尽力加 <code>needs-attention</code> label，
+        然后发评论 @mention 仓库 owner（<code>${REPO%%/*}</code>），评论内容包含
+        <code>generator_attempts</code> / <code>planner_reattempts</code> / <code>last_fail_reason</code>，
+        让人工不用翻 meta 就能 triage。GitHub label 通知 + @mention 双触发。
       </td>
     </tr>
     <tr>
@@ -225,7 +230,7 @@
     <tr>
       <td><strong>S5</strong></td>
       <td><span class="risk risk-warn">WARNING</span></td>
-      <td><span class="status status-latent">潜在</span></td>
+      <td><span class="status status-active">实现中</span></td>
       <td><strong>human-review → done 无自动化</strong></td>
       <td class="impact">
         Evaluator 验收通过 → <code>human-review</code>。没有从 <code>human-review</code> → <code>done</code> 的自动化路径。
@@ -233,8 +238,12 @@
       </td>
       <td class="impact">验收通过的 issue 需要人工手动切 label 到 done</td>
       <td class="impact">
-        PR merge 后用 GitHub Action 自动切 <code>done</code>；
-        或 evaluator 在 PR 描述中加 <code>Closes #N</code> 让 GitHub 自动关闭 issue。
+        <strong>实现中</strong> (spec: <code>docs/superpowers/specs/2026-04-09-human-review-slash-commands-design.md</code>,
+        plan: <code>docs/superpowers/plans/2026-04-09-human-review-slash-commands.md</code>):
+        引入 <code>/approve</code> / <code>/reject</code> / <code>/replan</code> 三条 slash 命令，由
+        <code>engine.human_review</code> 解析（pure Python，可单测），orchestration skill 在
+        §3.5 调用解析器并按结果 apply <code>gh</code> 命令推进状态机。Task 1 (HarnessMeta 字段)
+        已落地 (commit ad7a129)，Task 2-9 进行中。
       </td>
     </tr>
     <tr>
