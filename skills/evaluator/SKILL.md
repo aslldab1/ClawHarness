@@ -170,6 +170,44 @@ gh issue comment $CHILD_ISSUE --repo $REPO --body '验收反馈：...'
 
 这确保 Orchestration 下一轮能看到未关闭的子 issue 并派发 Generator 重试。
 
+当 label 切换为 `harness:blocked` 时（重试用尽，需要人工介入）：
+
+1. **添加 `needs-attention` label** — 配合 GitHub notification 设置可以自动通知订阅者
+2. **@mention 仓库 owner** — 在 issue 上发评论触发 GitHub 通知，确保人工知晓
+3. **附上失败上下文** — 至少包括最后一次失败原因和已尝试的次数，避免人工还要翻 meta
+
+```bash
+# 1. 主路径：切换到 blocked（不和 needs-attention 一起加，避免该 label 不存在时阻塞主路径）
+gh issue edit $ISSUE --repo $REPO \
+  --remove-label harness:validating \
+  --add-label harness:blocked
+
+# 2. 辅助：加 needs-attention label（首次使用前需手工 `gh label create needs-attention --color d29922`）
+#    失败也不要中断主路径
+gh issue edit $ISSUE --repo $REPO --add-label needs-attention 2>/dev/null || \
+  echo "[evaluator] WARN: needs-attention label not present on repo, skipping"
+
+# @mention 仓库 owner（从 $REPO 取第一段）触发 GitHub 通知
+OWNER="${REPO%%/*}"
+gh issue comment $ISSUE --repo $REPO --body "@${OWNER} ⚠️ ClawHarness 已用尽重试预算，需要人工介入。
+
+- 状态：\`harness:blocked\`
+- generator 尝试次数：$GENERATOR_ATTEMPTS / 3
+- planner 重新规划次数：$PLANNER_REATTEMPTS / 1
+- 最后失败原因：$LAST_FAIL_REASON
+
+请：
+1. 检查 issue body 与子 issue 的验收标准是否合理
+2. 排查 last_fail_reason 提到的根因
+3. 修复后将 label 切回 \`harness:new\`（重新规划）或 \`harness:implementing\`（直接重试）以恢复流转"
+```
+
+**说明**：
+- `needs-attention` label 是人工 triage 的检索锚点 — 仓库 owner / on-call 应订阅这个 label
+- `@mention` 必须用仓库 owner（`${REPO%%/*}`），而不是 issue assignee — assignee 可能为空或是 bot
+- 如果 `gh issue edit` 加 label 失败（label 不存在），脚本不应中断；blocked label 切换是主路径，notification 是辅助
+- 不要指定具体的 Slack/飞书 webhook —— 通知机制由 GitHub label/mention 触发，下游集成由用户自行配置
+
 ### 9. 推送分支与创建 Draft PR（仅验收通过时执行）
 
 验收通过后，将分支推送到远程并创建 **Draft PR** 供人工审阅。**严禁执行任何形式的 merge**，也**严禁删除** worktree 或分支 —— 这些资源必须保留到人工审核完成、label 切换到 `harness:done` 时由 Orchestration 统一清理。
