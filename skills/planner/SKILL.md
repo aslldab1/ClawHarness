@@ -24,6 +24,19 @@ gh issue edit $ISSUE --repo $REPO --remove-label harness:new --add-label harness
 
 ## 执行步骤
 
+### 0. 检测人工反馈（可选，仅 re-plan 场景触发）
+
+如果 prompt 里包含 `human_feedback` 字段（由 orchestration 在 `/replan` 或连续 `/reject` 升级时注入），**必须**把它当作本轮规划的最高优先级约束：
+
+- 在规划第一步把 `human_feedback` 的全文作为"上一轮失败原因"记录
+- 新拆分的子任务必须在验收标准里显式体现如何解决这个反馈
+- 在 issue 上发布的执行计划里新增一段 "## 上一轮反馈" 引用 feedback 原文
+- 如果反馈涉及具体文件 / 模块 / 配置（例如 "PYTHONPATH 没设"、"streamlit 导入失败"），优先生成解决这些问题的子任务
+
+**没有 `human_feedback` 字段时，跳过这一步，走正常规划流程。**
+
+示例：prompt 里出现 `human_feedback: 前端 streamlit 起不来，方案要重做` 时，第一个子任务的标题应该类似 "修复 Python 模块导入路径（PYTHONPATH / conftest.py / pyproject.toml）"。
+
 ### 1. 切换 Label（必须第一步）
 
 ```bash
