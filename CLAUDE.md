@@ -51,6 +51,11 @@ ClawHarness 是一个 Claude Code 插件，自动化 GitHub Issue 到 PR 的完�
 5. **修改 OpenClaw 配置前必须与用户确认**
 6. **每次更新代码后必须执行 /everything-claude-code:update-docs** — 这是强制步骤，直接执行，不需要跟用户确认
 7. **设计文档使用 HTML 格式** — 通过 Canvas 画图确保可读性
+8. **严禁在人工审核前 merge 到 main 分支** — 必须保持 main 干净，违反即视为流程破坏
+   - Evaluator 验收通过后**只能**：push 分支到远程 + 创建 **Draft PR** + 保持前端服务运行 + 切 label 到 `harness:human-review`
+   - Evaluator **严禁**：`gh pr merge`、`git merge`、`--auto`、`--squash --auto`、`git worktree remove`、`git push origin --delete`、`git branch -D`、kill 前端服务
+   - Merge 只能由 Orchestration 在检测到人工审核通过（人工在 issue 上的非 bot 评论）后，将 label 切到 `harness:done` 时触发；此时才统一清理 worktree、分支、前端服务
+   - 前端改造的 worktree 必须保留到人工审核完成，人工要在该 worktree 下起的服务上访问页面
 
 ## 命令
 

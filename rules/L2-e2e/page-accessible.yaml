@@ -1,8 +1,23 @@
 id: l2-page-accessible
 layer: L2
-name: "Page accessibility check (placeholder)"
-severity: recommended
+name: "Frontend smoke test (real browser)"
+severity: required
 type: command
-command: "echo 'OK — L2 E2E placeholder'"
-pass_pattern: "OK"
-fail_message: "Page accessibility check failed."
+# Drives scripts/frontend_smoke.py which:
+#   1. Auto-detects the frontend framework (Streamlit / Node)
+#   2. Starts the service with the correct PYTHONPATH / env
+#   3. Uses Playwright headless to visit every discoverable page
+#   4. FAILs if any page shows: Python traceback, raw HTML leakage,
+#      console errors, or failed network requests
+#
+# Modes:
+# - Rule mode (default): service is killed after the test, PASS/FAIL printed
+# - Persistent mode: evaluator SKILL sets env HARNESS_SERVICE_PID_FILE before
+#   running this rule so that on PASS the service stays up and its PID+port
+#   get written to that file for human-review access
+#
+# --skip-if-no-frontend makes the rule a no-op (SMOKE_PASS) on backend-only
+# changes, so this rule being L2-required does not break pure backend PRs.
+command: "python3 scripts/frontend_smoke.py --skip-if-no-frontend --project-dir . --report /tmp/frontend-smoke.json --screenshots-dir /tmp/frontend-smoke-shots"
+pass_pattern: "SMOKE_PASS"
+fail_message: "Frontend smoke test failed — see /tmp/frontend-smoke.json for per-page details (tracebacks, HTML leaks, console errors, failed requests) and /tmp/frontend-smoke-shots/ for screenshots."

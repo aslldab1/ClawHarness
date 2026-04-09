@@ -63,7 +63,53 @@ print('PASS' if report.passed else 'FAIL')
 gh issue list --repo $REPO --search "parent: #$ISSUE in:body" --state all --json number,title,body
 ```
 
-### 5. 发布验收报告
+### 5. 前端冒烟测试（真实浏览器）
+
+**禁止只看 HTTP 200** —— Streamlit / Next / Vite 的首页即使 Python 导入失败也会返回 200（错误被渲染进页面 DOM）。必须用真实浏览器访问每个页面。
+
+**全部由 `scripts/frontend_smoke.py` 统一处理**：
+
+```bash
+mkdir -p "$WORK_DIR/services"
+export HARNESS_SERVICE_PID_FILE="$WORK_DIR/services/issue-$ISSUE.pid"
+
+python3 scripts/frontend_smoke.py \
+  --skip-if-no-frontend \
+  --project-dir . \
+  --report "$WORK_DIR/frontend-smoke-$ISSUE.json" \
+  --screenshots-dir "$WORK_DIR/frontend-smoke-$ISSUE-shots"
+SMOKE_EXIT=$?
+```
+
+脚本职责（自动完成，不要手写启动命令）：
+
+1. **自动检测框架** — Streamlit（扫 `import streamlit`）/ Node（看 `package.json`），带正确的 `PYTHONPATH`
+2. **选空闲端口**（从 8501 起）**后台启动服务**
+3. **自动发现页面** — Streamlit 会扫 `pages/` 目录生成所有 URL
+4. **Playwright headless 访问每一页**，检查：
+   - Python traceback 渲染到 DOM（`Traceback`、`ModuleNotFoundError` 等）
+   - 未渲染的 HTML 泄漏（`<span class="...">` 以纯文本出现 = `unsafe_allow_html` 漏设或 `st.expander(label=html)` 误用）
+   - 浏览器 console errors
+   - 4xx/5xx 网络请求（已过滤 Streamlit 的 `/_stcore/health` 等良性噪音）
+5. **每一页截图**，保存到 `$WORK_DIR/frontend-smoke-$ISSUE-shots/`
+6. **结果判定**：
+   - `SMOKE_EXIT == 0` + stdout 最后一行 `SMOKE_PASS <URL>` → 可达，进入下一步
+   - `SMOKE_EXIT == 0` + `SMOKE_PASS (no frontend to check)` → 非前端改动，直接跳过本步
+   - 非 0 → **Layer A FAIL**，整体 FAIL，禁止进入 human-review
+
+**可达后的行为**：
+- `HARNESS_SERVICE_PID_FILE` 已设置，脚本会自动把 `<PID> <PORT>` 写入该文件并**保留服务运行**
+- evaluator **不允许** 在本 step 里 kill 服务
+- 解析 stdout 的 `SMOKE_PASS http://localhost:PORT/` 拿到 URL，下一步 step 6 报告里会用到
+
+**失败时**：
+- 把 `$WORK_DIR/frontend-smoke-$ISSUE.json` 里的 `results[*].traceback_snippets / html_leaks / console_errors / failed_requests` 具体原因附到 Layer B 报告
+- 把失败页面的截图路径附到报告，方便人工查看
+- 脚本自己会 kill 掉启动失败的服务，不用手动清理
+
+**本 step 不生成 issue 评论** —— URL 评论统一在 step 9（Draft PR 创建后）发布，确保评论里的 URL 和 Draft PR 一致。
+
+### 6. 发布验收报告
 
 在父 issue 上发布格式化报告：
 
@@ -87,7 +133,7 @@ gh issue list --repo $REPO --search "parent: #$ISSUE in:body" --state all --json
 | #91 | 覆盖率 >= 80% | FAIL | 当前 72% |
 ```
 
-### 6. 发布 Meta Comment
+### 7. 发布 Meta Comment
 
 ```bash
 gh issue comment $ISSUE --repo $REPO --body '<!-- harness:meta
@@ -97,19 +143,73 @@ last_fail_reason: "具体原因"
 -->'
 ```
 
-### 7. 切换 Label
+### 8. 切换 Label
 
 根据结果和重试策略：
 
 | 条件 | 动作 | Label 切换 |
 |------|------|-----------|
-| 验收通过 | 进入人工审查 | `validating` → `human-review` |
+| 验收通过 | 推分支 + 创建 **Draft PR** + 前端服务保持运行 | `validating` → `human-review` |
 | 失败，generator_attempts < 3 | 重试 Generator | `validating` → `implementing` |
 | 失败，generator_attempts >= 3 | 重新规划 | `validating` → `planning` |
 | 失败，planner_reattempts >= 1 | 人工介入 | → `blocked` |
 
-当 label 切换为 `implementing`（重试）时，在子 issue 上发布失败反馈 comment，
-让下一轮 Generator 知道具体哪些验收标准没通过、为什么没通过。
+**严禁**：evaluator 不得在任何情况下执行 `gh pr merge`、`git merge`、`--auto` merge。Merge 只能由 Orchestration 在检测到人工审核通过后、将 label 切换到 `harness:done` 时触发。
+
+当 label 切换为 `implementing`（重试）时：
+
+1. **Reopen 失败的子 issue** — 找到验收未通过的子 issue，重新打开并切换 label 为 `harness:implementing`
+2. **发布失败反馈 comment** — 在该子 issue 上说明哪些验收标准没通过、为什么没通过，让 Generator 能直接修复
+
+```bash
+# 重新打开失败的子 issue（以 #91 为例）
+gh issue reopen $CHILD_ISSUE --repo $REPO
+gh issue edit $CHILD_ISSUE --repo $REPO --remove-label harness:done --add-label harness:implementing
+gh issue comment $CHILD_ISSUE --repo $REPO --body '验收反馈：...'
+```
+
+这确保 Orchestration 下一轮能看到未关闭的子 issue 并派发 Generator 重试。
+
+### 9. 推送分支与创建 Draft PR（仅验收通过时执行）
+
+验收通过后，将分支推送到远程并创建 **Draft PR** 供人工审阅。**严禁执行任何形式的 merge**，也**严禁删除** worktree 或分支 —— 这些资源必须保留到人工审核完成、label 切换到 `harness:done` 时由 Orchestration 统一清理。
+
+**单分支模式**：同一父 issue 下的所有子 issue 共用分支 `harness/issue-{父issue号}`。
+
+```bash
+# 1. 推送分支到远程
+git push origin $BRANCH
+
+# 2. 创建 Draft PR（不合并，供人工审阅）
+gh pr create --repo $REPO \
+  --draft \
+  --head "$BRANCH" --base main \
+  --title "Harness: #$ISSUE — $(gh issue view $ISSUE --repo $REPO --json title --jq .title)" \
+  --body "ClawHarness 自动验收通过，等待人工审核。
+
+Worktree: \`workspace/worktrees/issue-$ISSUE\`
+分支: \`$BRANCH\`"
+
+# 3. 如果 step 5 启动了前端服务，统一在父 issue 评论里发布 URL + 冒烟报告摘要
+if [[ -f "$WORK_DIR/services/issue-$ISSUE.pid" ]]; then
+  PORT=$(awk '{print $2}' "$WORK_DIR/services/issue-$ISSUE.pid")
+  gh issue comment $ISSUE --repo $REPO --body "✅ 前端冒烟测试通过并保持服务运行
+
+**访问地址**：http://localhost:$PORT/
+**冒烟报告**：\`$WORK_DIR/frontend-smoke-$ISSUE.json\`
+**截图目录**：\`$WORK_DIR/frontend-smoke-$ISSUE-shots/\`
+
+服务将保留到人工审核完成，由 Orchestration 在 \`harness:done\` 阶段统一清理。"
+fi
+```
+
+**禁止事项**（违反即视为流程破坏）：
+- ❌ `gh pr merge` / `git merge` / `--auto` / `--squash --auto` 任何 merge 动作
+- ❌ `git worktree remove` —— 人工要在 worktree 下访问前端
+- ❌ `git push origin --delete` 或 `git branch -D` —— 分支必须保留
+- ❌ `kill` 已验证可达的前端服务 —— 人工审核期间必须可访问
+
+**push / PR 创建失败不阻塞验收结果**：仍然标记为 `human-review`，在报告中注明需要人工处理的分支。
 
 ## 重要约束
 
@@ -118,3 +218,8 @@ last_fail_reason: "具体原因"
 - **两层规则都要执行** — Layer A 和 Layer B 都不能跳过
 - **客观评判** — 基于事实和测试结果，不要主观猜测
 - **反馈要具体** — 失败时必须说明具体原因，让 Generator 能修复
+- **前端改造必须验证 URL 可达** — curl 探测失败即 FAIL，禁止进入 human-review；可达时必须在父 issue 评论实际 URL
+- **验证通过的前端服务必须保留运行** — 人工审核期间要访问页面，PID 写入 `$WORK_DIR/services/issue-$ISSUE.pid`，清理由 done 阶段处理
+- **禁止 merge 到 main** — evaluator 只能 push + 创建 Draft PR，merge 只能在人工审核通过后由 Orchestration 触发
+- **禁止删除 worktree / 分支** — 人工审核期间必须可访问 worktree 下的前端
+- **Push/PR 创建失败不阻塞验收结果** — 记录在报告中，交给人工处理
