@@ -24,6 +24,18 @@ gh issue comment $ISSUE --repo $REPO --body '🔧 Generator 开始执行 ($(date
 
 ## 执行步骤
 
+### 0. 检测人工反馈（可选，仅 `/reject` fixup 场景触发）
+
+如果 prompt 里包含 `human_feedback` 字段（由 orchestration 在 `/reject` 创建 fixup 子 issue 时注入），**必须**把它作为本轮实现的最高优先级约束：
+
+- 在 TDD 写的第一条失败测试必须直接覆盖 `human_feedback` 里提到的场景
+- 不允许在这条 fixup 任务里做任何"顺便重构"或"清理无关代码"
+- commit message 必须引用人工反馈的一句话摘要
+
+**没有 `human_feedback` 字段时，跳过这一步，走正常 TDD 流程。**
+
+注意：子 issue 的 body 里**也会有**反馈原文（orchestration 在创建 fixup 子 issue 时把 reason 写进验收标准），两者内容一致。以子 issue body 为主，`human_feedback` 只是 orchestration 顺带传入作为强提示。
+
 ### 1. 标记开始（必须第一步）
 
 ```bash
