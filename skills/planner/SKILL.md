@@ -133,6 +133,14 @@ gh issue create --repo $REPO --title "Subtask: <描述>" --label harness:new --b
 | #91 | API 端点 | — | medium |
 | #92 | 数据模型 | — | low |
 | #93 | 前端组件 | #91, #92 | high |
+
+## 整体验收标准
+
+以下标准由 Evaluator 在所有子任务完成后统一验收（Layer C）：
+
+- [ ] 所有页面可正常访问，无 Python traceback 或 JS 报错
+- [ ] 用户完整操作流程可走通（从入口到最终结果）
+- [ ] 跨模块数据流一致（例：前端展示与后端 API 返回一致）
 ```
 
 ### 6. 决定是否需要人工审批
@@ -156,3 +164,4 @@ gh issue create --repo $REPO --title "Subtask: <描述>" --label harness:new --b
 - **验收标准必须具体可测** — 不要写模糊的标准
 - **子 issue 之间的依赖必须是 DAG** — 不能有循环依赖
 - **每个子 issue 必须独立可实现** — 不依赖未定义的接口
+- **禁止创建"执行验收"类子 issue** — 验收/E2E 测试/acceptance test 是 harness 内置流程（evaluator skill 自动执行），不是可拆分的工作项。Planner 应该为每个子 issue 写验收标准（定义 what to check），但验收的执行（actually check）由 evaluator 负责

@@ -141,3 +141,4 @@ gh issue edit $PARENT --repo $REPO --remove-label harness:implementing --add-lab
 - **频繁 commit** — 每个逻辑单元一个 commit
 - **不要修改不相关的文件** — 只做任务要求的事
 - **阅读 evaluator 反馈** — 如果是重试，必须解决之前的问题
+- **所有 comment 只发在子 issue 上** — 禁止在父 issue 上发布任何 comment（包括执行摘要、进度报告、验收结果）。父 issue 的 comment 空间仅供 Orchestration、Evaluator 和人工使用

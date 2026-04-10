@@ -46,6 +46,7 @@ gh api repos/$REPO/issues/$NUMBER/comments --jq '.'
 - `planner_reattempts`
 - `evaluator_result`
 - `last_fail_reason`
+- `current_pr` — 当前轮次的 PR number（由 evaluator 创建 Draft PR 时写入，orchestration 只认可此 PR）
 
 ### 3. 状态修复
 
@@ -56,6 +57,15 @@ gh api repos/$REPO/issues/$NUMBER/comments --jq '.'
 | `harness:planning` | Plan comment | 修复 label → `implementing` 或 `plan-review` | 重新派发 planner |
 | `harness:implementing` | 子 issue 关闭 / commit | 推进到下一个子 issue 或 → `validating` | 重新派发 generator |
 | `harness:validating` | Evaluator 报告 | 根据报告结果切换 | 重新派发 evaluator |
+
+**关键规则 — validating 状态下只认 harness:meta**:
+- 判断 evaluator 是否完成**只能**看 `harness:meta` comment 中的 `evaluator_result` 字段
+- **禁止**基于其他 comment 的内容、格式或标题推断 evaluator 已完成（即使 comment 看起来像"验收报告"）
+- 如果 meta 中没有 `evaluator_result: pass` 或 `evaluator_result: fail`，**必须**派发 evaluator，不得跳过
+
+**关键规则 — 只认当前轮次 PR**:
+- 检查 PR 状态时只使用 `harness:meta` 中的 `current_pr` 字段记录的 PR number
+- **禁止**通过分支名搜索 PR 来推断流程状态（replan 后可能存在残留的已 MERGED PR）
 
 **关键规则 — 避免错误回退**:
 - 当 `harness:validating` 且 evaluator 曾失败（`evaluator_result: fail`），检查 `last_generator_at` 时间戳
@@ -255,7 +265,7 @@ gh issue comment $ISSUE --repo $REPO --body "<!-- harness:meta $META_BODY -->"
 | `harness:planning` | 跳过（进行中） | — | — |
 | `harness:plan-review` | 跳过（等待人工） | — | — |
 | `harness:implementing` | 查找下一个可执行子 issue | planner 或 generator | opus / sonnet |
-| `harness:validating` | 验收 | evaluator | sonnet |
+| `harness:validating` | 验收（**必须**派发 evaluator，meta 中无 evaluator_result 时不得跳过） | evaluator | sonnet |
 | `harness:human-review` | 见 §3.5 评论解析 | approve/reject/replan 直接执行 或 planner/generator | opus / sonnet |
 | `harness:done` | 跳过 | — | — |
 | `harness:blocked` | 跳过 | — | — |

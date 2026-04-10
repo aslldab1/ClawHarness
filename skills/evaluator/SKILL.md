@@ -88,6 +88,21 @@ print('PASS' if report.passed else 'FAIL')
 gh issue list --repo $REPO --search "parent: #$ISSUE in:body" --state all --json number,title,body
 ```
 
+### 4.5. Layer C — 整体验收标准
+
+读取父 issue 上 Planner 的计划摘要 comment 中的 `## 整体验收标准` section，逐项评判。这些标准覆盖单个子 issue 无法验证的集成级关注点（跨模块一致性、E2E 用户流程、整体设计风格等）。
+
+```bash
+# 从父 issue 的 comments 中找到包含 "## 整体验收标准" 的 comment
+gh api repos/$REPO/issues/$ISSUE/comments --jq '.[].body' | grep -A 100 '## 整体验收标准'
+```
+
+1. 如果找到 `## 整体验收标准`，提取每一条标准
+2. 结合 diff、代码现状和前端冒烟测试结果，逐项判断 PASS/FAIL + 理由
+3. 任何一条 Layer C 标准 FAIL，整体验收结果为 FAIL（与 Layer A/B 一致）
+
+**如果父 issue 没有 `## 整体验收标准` section，跳过 Layer C**（向后兼容小需求和早期 issue）。
+
 ### 5. 前端冒烟测试（真实浏览器）
 
 **禁止只看 HTTP 200** —— Streamlit / Next / Vite 的首页即使 Python 导入失败也会返回 200（错误被渲染进页面 DOM）。必须用真实浏览器访问每个页面。
@@ -156,7 +171,16 @@ SMOKE_EXIT=$?
 |----------|------|------|------|
 | #91 | API 返回 200 | PASS | endpoint 已实现 |
 | #91 | 覆盖率 >= 80% | FAIL | 当前 72% |
+
+### Layer C — 整体验收
+
+| 标准 | 结果 | 理由 |
+|------|------|------|
+| 所有页面可正常访问 | PASS | Playwright 冒烟测试通过 |
+| 用户完整流程可走通 | FAIL | 从列表页跳转详情页返回 404 |
 ```
+
+**注意**：如果父 issue 没有 `## 整体验收标准`，报告中省略 Layer C section。
 
 ### 7. 发布 Meta Comment
 
@@ -165,6 +189,7 @@ gh issue comment $ISSUE --repo $REPO --body '<!-- harness:meta
 evaluator_result: pass/fail
 generator_attempts: N
 last_fail_reason: "具体原因"
+current_pr: PR_NUMBER
 -->'
 ```
 

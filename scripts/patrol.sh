@@ -122,6 +122,40 @@ work_dir: $WORK_DIR" \
   ) > "$ORCH_LOG" 2>&1 || echo "[patrol] WARNING: orchestration exited non-zero"
 
 QUEUE="$WORK_DIR/dispatch-queue.json"
+
+# ---- Phase 1.5: Dispatch-queue validation (硬防御) ----
+# Deterministic guard: any harness:validating issue MUST have an evaluator
+# or generator (rollback) entry in the queue. If missing, force-inject evaluator.
+echo "[patrol] Phase 1.5: Dispatch-queue validation ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
+VALIDATING_NUMBERS=$(gh issue list --repo "$REPO" \
+    --label "harness:validating" --state open \
+    --json number --jq '.[].number' 2>/dev/null || true)
+if [[ -n "$VALIDATING_NUMBERS" ]] && [[ -f "$QUEUE" ]]; then
+  for V_ISSUE in $VALIDATING_NUMBERS; do
+    # Check if queue has evaluator or generator entry for this issue
+    HAS_ENTRY=$(jq --argjson issue "$V_ISSUE" \
+      '[.[] | select(.issue == $issue and (.skill == "evaluator" or .skill == "generator"))] | length' \
+      "$QUEUE" 2>/dev/null || echo "0")
+    if [[ "$HAS_ENTRY" == "0" ]]; then
+      echo "[patrol] Phase 1.5: Force-injected evaluator for validating issue #$V_ISSUE"
+      BRANCH="harness/issue-${V_ISSUE}"
+      jq --argjson issue "$V_ISSUE" --arg repo "$REPO" --arg branch "$BRANCH" \
+        '. + [{"repo": $repo, "issue": $issue, "branch": $branch, "action": "evaluate", "skill": "evaluator", "model": "sonnet"}]' \
+        "$QUEUE" > "$QUEUE.tmp" && mv "$QUEUE.tmp" "$QUEUE"
+    fi
+  done
+elif [[ -n "$VALIDATING_NUMBERS" ]] && [[ ! -f "$QUEUE" ]]; then
+  # Queue doesn't exist but there are validating issues — create it
+  echo "[]" > "$QUEUE"
+  for V_ISSUE in $VALIDATING_NUMBERS; do
+    echo "[patrol] Phase 1.5: Force-injected evaluator for validating issue #$V_ISSUE (queue was empty)"
+    BRANCH="harness/issue-${V_ISSUE}"
+    jq --argjson issue "$V_ISSUE" --arg repo "$REPO" --arg branch "$BRANCH" \
+      '. + [{"repo": $repo, "issue": $issue, "branch": $branch, "action": "evaluate", "skill": "evaluator", "model": "sonnet"}]' \
+      "$QUEUE" > "$QUEUE.tmp" && mv "$QUEUE.tmp" "$QUEUE"
+  done
+fi
+
 if [[ ! -f "$QUEUE" ]] || [[ "$(jq length "$QUEUE" 2>/dev/null)" == "0" ]]; then
   echo "[patrol] No tasks to dispatch"
   exit 0

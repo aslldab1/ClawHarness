@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ClawHarness Issues Review — 20-Round Patrol 复盘</title>
+<style>
+  :root {
+    --bg: #0d1117; --surface: #161b22; --border: #30363d;
+    --text: #e6edf3; --text-muted: #8b949e; --accent: #58a6ff;
+    --green: #3fb950; --red: #f85149; --yellow: #d29922; --purple: #bc8cff;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; padding: 24px; max-width: 1200px; margin: 0 auto; }
+  h1 { font-size: 1.8em; margin-bottom: 8px; }
+  h2 { font-size: 1.4em; margin: 32px 0 16px; color: var(--accent); border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+  h3 { font-size: 1.1em; margin: 24px 0 12px; color: var(--purple); }
+  .subtitle { color: var(--text-muted); margin-bottom: 24px; }
+  .cluster-tag { display: inline-block; padding: 2px 10px; border-radius: 12px; font-size: 0.8em; font-weight: 600; margin-right: 6px; }
+  .cluster-1 { background: rgba(248,81,73,0.15); color: var(--red); }
+  .cluster-2 { background: rgba(210,153,34,0.15); color: var(--yellow); }
+  .cluster-3 { background: rgba(139,148,158,0.15); color: var(--text-muted); }
+  .severity { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 0.75em; font-weight: 700; }
+  .sev-critical { background: var(--red); color: #fff; }
+  .sev-high { background: var(--yellow); color: #000; }
+  .sev-medium { background: rgba(210,153,34,0.3); color: var(--yellow); }
+  .sev-design { background: rgba(188,140,255,0.2); color: var(--purple); }
+
+  /* Causal graph */
+  .causal-graph { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 20px; margin: 16px 0; font-family: 'SF Mono', 'Fira Code', monospace; font-size: 0.85em; white-space: pre; overflow-x: auto; line-height: 1.4; }
+
+  /* Issue table */
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; }
+  th, td { padding: 10px 12px; text-align: left; border: 1px solid var(--border); vertical-align: top; }
+  th { background: var(--surface); font-weight: 600; color: var(--accent); white-space: nowrap; }
+  td { background: var(--bg); }
+  tr:hover td { background: rgba(88,166,255,0.04); }
+
+  /* Interactive controls */
+  .decision-cell { min-width: 120px; }
+  .decision-cell select { width: 100%; padding: 6px 8px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 4px; font-size: 0.9em; }
+  .comment-cell { min-width: 200px; }
+  .comment-cell textarea { width: 100%; min-height: 60px; padding: 8px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 4px; font-size: 0.9em; resize: vertical; font-family: inherit; }
+
+  /* Design question sections */
+  .design-question { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px 20px; margin: 12px 0; }
+  .design-question .label { color: var(--purple); font-weight: 600; margin-bottom: 8px; }
+  .option-group { margin: 8px 0; }
+  .option-group label { display: block; padding: 8px 12px; margin: 4px 0; border-radius: 4px; cursor: pointer; transition: background 0.15s; }
+  .option-group label:hover { background: rgba(88,166,255,0.08); }
+  .option-group input[type="radio"] { margin-right: 8px; accent-color: var(--accent); }
+
+  /* Generate button */
+  .generate-section { margin-top: 40px; text-align: center; }
+  .generate-btn { padding: 14px 40px; font-size: 1.1em; font-weight: 600; background: var(--accent); color: #fff; border: none; border-radius: 8px; cursor: pointer; transition: opacity 0.15s; }
+  .generate-btn:hover { opacity: 0.85; }
+  .generate-btn:active { transform: scale(0.98); }
+
+  /* Output area */
+  .output-area { margin-top: 24px; display: none; }
+  .output-area.visible { display: block; }
+  .output-area pre { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 20px; white-space: pre-wrap; word-break: break-word; font-size: 0.9em; max-height: 600px; overflow-y: auto; }
+  .copy-btn { margin-top: 8px; padding: 8px 20px; background: var(--green); color: #fff; border: none; border-radius: 6px; cursor: pointer; font-weight: 600; }
+  .copy-btn:hover { opacity: 0.85; }
+  .copy-btn.copied { background: var(--text-muted); }
+
+  .summary-bar { display: flex; gap: 16px; flex-wrap: wrap; margin: 16px 0; }
+  .summary-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 20px; flex: 1; min-width: 150px; }
+  .summary-card .num { font-size: 1.6em; font-weight: 700; }
+  .summary-card .label { color: var(--text-muted); font-size: 0.85em; }
+</style>
+</head>
+<body>
+
+<h1>ClawHarness Issues Review</h1>
+<p class="subtitle">20-Round Patrol on aslldab1/Claw-Coach #87 | 2026-04-10 | 交互式复盘</p>
+
+<div class="summary-bar">
+  <div class="summary-card"><div class="num" style="color:var(--red)">2</div><div class="label">CRITICAL</div></div>
+  <div class="summary-card"><div class="num" style="color:var(--yellow)">2</div><div class="label">HIGH</div></div>
+  <div class="summary-card"><div class="num" style="color:var(--text-muted)">2</div><div class="label">MEDIUM</div></div>
+  <div class="summary-card"><div class="num" style="color:var(--purple)">1</div><div class="label">DESIGN DECISION</div></div>
+</div>
+
+<h2>因果关系图</h2>
+<div class="causal-graph">
+  <span style="color:var(--purple)">簇 1: 验收流程被绕过</span>
+
+                 ISS-006 (CRITICAL)
+                 Planner 把验收拆成子 issue
+                        │
+               ┌────────┴────────┐
+               ▼                 ▼
+        ISS-005 (MED)      ISS-001 (CRITICAL)
+        Generator 发        Orchestration 跳过
+        验收格式评论 ──────▶ Evaluator → done
+                                 ▲
+                                 │
+                          ISS-002 (HIGH)
+                          残留 PR MERGED 加速误判
+
+  <span style="color:var(--yellow)">簇 2: 网络容错</span>           <span style="color:var(--text-muted)">簇 3: 外部/设计</span>
+
+        ISS-003 (HIGH)           ISS-004 (MED) — 外部依赖
+        ECONNRESET 无 retry      ISS-007 (DESIGN) — 架构决策
+</div>
+
+<h2>簇 1: 验收流程被绕过</h2>
+<p>最严重的问题链。根因 ISS-006，其余是连锁反应。需要在 Planner / Generator / Orchestration / patrol.sh 四个层面同时加固。</p>
+
+<table>
+  <thead>
+    <tr>
+      <th style="width:70px">ID</th>
+      <th style="width:90px">严重性</th>
+      <th style="width:200px">问题</th>
+      <th>影响面</th>
+      <th>建议方案</th>
+      <th class="decision-cell">决策</th>
+      <th class="comment-cell">评论</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>ISS-006</strong></td>
+      <td><span class="severity sev-critical">CRITICAL</span></td>
+      <td>Planner 把"E2E 验收"拆成子 issue #98，让 Generator 做了 Evaluator 的工作</td>
+      <td>Evaluator 被架空，Layer A + Layer B 验收从未执行。是整条链的<strong>设计层面根因</strong></td>
+      <td>
+        <strong>Planner SKILL.md</strong> 增加硬约束：禁止把验收/测试/E2E 拆成子 issue<br><br>
+        <strong>Orchestration SKILL.md</strong> 增加防御：子 issue 标题含"验收/E2E/acceptance"时拒绝派发
+      </td>
+      <td class="decision-cell">
+        <select data-issue="ISS-006">
+          <option value="">-- 选择 --</option>
+          <option value="approve">采纳</option>
+          <option value="modify">需修改</option>
+          <option value="reject">不采纳</option>
+          <option value="defer">暂缓</option>
+        </select>
+      </td>
+      <td class="comment-cell"><textarea data-issue="ISS-006" placeholder="补充意见..."></textarea></td>
+    </tr>
+    <tr>
+      <td><strong>ISS-001</strong></td>
+      <td><span class="severity sev-critical">CRITICAL</span></td>
+      <td>Orchestration 把 Generator 的 comment 误判为 Evaluator 验收报告，跳过 evaluator + human-review 直接 → done</td>
+      <td>整个验收流程被绕过。违反 CLAUDE.md 核心规则"严禁在人工审核前 merge"</td>
+      <td>
+        <strong>方案 A (软防御)</strong>: Orchestration SKILL.md 明确 — validating 下<strong>必须</strong>派发 evaluator，只认 harness:meta 中的 evaluator_result<br><br>
+        <strong>方案 B (硬防御)</strong>: patrol.sh Phase 1.5 — 校验 dispatch-queue：validating issue 必须有 evaluator 条目，否则强制注入<br><br>
+        <strong>建议: A + B 双层防御</strong>
+      </td>
+      <td class="decision-cell">
+        <select data-issue="ISS-001">
+          <option value="">-- 选择 --</option>
+          <option value="approve">采纳 A+B</option>
+          <option value="approve-a">仅采纳 A (软)</option>
+          <option value="approve-b">仅采纳 B (硬)</option>
+          <option value="modify">需修改</option>
+          <option value="reject">不采纳</option>
+        </select>
+      </td>
+      <td class="comment-cell"><textarea data-issue="ISS-001" placeholder="补充意见..."></textarea></td>
+    </tr>
+    <tr>
+      <td><strong>ISS-005</strong></td>
+      <td><span class="severity sev-medium">MEDIUM</span></td>
+      <td>Generator #98 在父 issue 上发布了"验收报告"格式的 comment，与 Evaluator 格式一致</td>
+      <td>ISS-001 的直接诱因。Orchestration LLM 无法区分 comment 来源</td>
+      <td>
+        <strong>Generator SKILL.md</strong>: 子任务执行摘要<strong>只能发在子 issue 上</strong>，禁止在父 issue 发布<br><br>
+        如果 ISS-006 修好（不再有验收类子 issue），此问题自然消失
+      </td>
+      <td class="decision-cell">
+        <select data-issue="ISS-005">
+          <option value="">-- 选择 --</option>
+          <option value="approve">采纳</option>
+          <option value="modify">需修改</option>
+          <option value="defer">随 ISS-006 修复</option>
+        </select>
+      </td>
+      <td class="comment-cell"><textarea data-issue="ISS-005" placeholder="补充意见..."></textarea></td>
+    </tr>
+    <tr>
+      <td><strong>ISS-002</strong></td>
+      <td><span class="severity sev-high">HIGH</span></td>
+      <td>replan 后残留的已 MERGED PR #92 误导 Orchestration 做"状态修复"</td>
+      <td>与 ISS-001 叠加加速了跳过验收的误判</td>
+      <td>
+        <strong>方案 1</strong>: harness:meta 记录当前轮次 PR number，只认可该 PR<br>
+        <strong>方案 2</strong>: replan 时 close 旧 PR<br>
+        <strong>方案 3</strong>: Orchestration 忽略 replan 时间点之前的 PR<br><br>
+        <strong>建议: 方案 2 + 方案 1</strong> — replan 时主动 close 旧 PR（已在 SKILL.md §3.5.2 /replan 分支实现），同时 meta 记录当前 PR 作为兜底
+      </td>
+      <td class="decision-cell">
+        <select data-issue="ISS-002">
+          <option value="">-- 选择 --</option>
+          <option value="approve">采纳 2+1</option>
+          <option value="approve-1">仅方案 1</option>
+          <option value="approve-2">仅方案 2</option>
+          <option value="approve-3">仅方案 3</option>
+          <option value="modify">需修改</option>
+        </select>
+      </td>
+      <td class="comment-cell"><textarea data-issue="ISS-002" placeholder="补充意见..."></textarea></td>
+    </tr>
+  </tbody>
+</table>
+
+<h3>簇 1 设计问题: patrol.sh 硬防御层</h3>
+<div class="design-question">
+  <div class="label">是否在 patrol.sh 中增加 Phase 1.5 — dispatch-queue 结构化校验？</div>
+  <p style="color:var(--text-muted);margin-bottom:12px">在 orchestration LLM 产出 dispatch-queue.json 后、Phase 2 派发前，用 shell/python 硬逻辑校验 queue 的合理性。不依赖 LLM 判断。</p>
+  <div class="option-group">
+    <label><input type="radio" name="phase15" value="yes"> <strong>加 Phase 1.5</strong> — 双层防御，LLM 犯错时兜底（推荐）</label>
+    <label><input type="radio" name="phase15" value="no"> <strong>不加</strong> — 只靠 SKILL.md 约束，保持 patrol.sh 简单</label>
+    <label><input type="radio" name="phase15" value="generic"> <strong>加，且设计为通用 dispatch validator</strong> — 未来可扩展更多校验规则</label>
+  </div>
+  <textarea data-design="phase15" placeholder="补充想法..." style="width:100%;min-height:50px;margin-top:8px;padding:8px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;font-family:inherit;resize:vertical;"></textarea>
+</div>
+
+<h2>簇 2: 网络容错</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th style="width:70px">ID</th>
+      <th style="width:90px">严重性</th>
+      <th style="width:200px">问题</th>
+      <th>影响面</th>
+      <th>建议方案</th>
+      <th class="decision-cell">决策</th>
+      <th class="comment-cell">评论</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>ISS-003</strong></td>
+      <td><span class="severity sev-high">HIGH</span></td>
+      <td>API ECONNRESET 导致连续 9 轮空跑，浪费 45 分钟</td>
+      <td>patrol.sh 中 <code>claude -p</code> 调用无 retry 机制。网络抖动时完全无自愈能力</td>
+      <td>
+        <strong>patrol.sh</strong> 加 retry wrapper：失败后等 30s 重试 1 次<br><br>
+        适用范围：orchestration + generator + evaluator 三个 <code>claude -p</code> 调用点<br><br>
+        判断条件：exit code 非 0 且 log 中包含 ECONNRESET / ETIMEDOUT / "socket hang up"
+      </td>
+      <td class="decision-cell">
+        <select data-issue="ISS-003">
+          <option value="">-- 选择 --</option>
+          <option value="approve">采纳</option>
+          <option value="modify">需修改</option>
+          <option value="reject">不采纳</option>
+          <option value="defer">暂缓</option>
+        </select>
+      </td>
+      <td class="comment-cell"><textarea data-issue="ISS-003" placeholder="retry 次数？等待时间？"></textarea></td>
+    </tr>
+  </tbody>
+</table>
+
+<h3>簇 2 设计问题: Retry 策略</h3>
+<div class="design-question">
+  <div class="label">retry 应该在哪一层实现？</div>
+  <div class="option-group">
+    <label><input type="radio" name="retry-layer" value="patrol"> <strong>patrol.sh 内部</strong> — 每个 claude -p 调用点加 retry（推荐，精确控制）</label>
+    <label><input type="radio" name="retry-layer" value="outer"> <strong>外层 runner</strong> — patrol-20rounds.sh 级别检测失败后重跑整轮</label>
+    <label><input type="radio" name="retry-layer" value="both"> <strong>两层都加</strong> — patrol 内部 retry 1 次，外层再 retry 1 次</label>
+  </div>
+  <textarea data-design="retry-layer" placeholder="补充想法..." style="width:100%;min-height:50px;margin-top:8px;padding:8px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;font-family:inherit;resize:vertical;"></textarea>
+</div>
+
+<h2>簇 3: 外部依赖 + 设计决策</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th style="width:70px">ID</th>
+      <th style="width:90px">严重性</th>
+      <th style="width:200px">问题</th>
+      <th>影响面</th>
+      <th>建议方案</th>
+      <th class="decision-cell">决策</th>
+      <th class="comment-cell">评论</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>ISS-004</strong></td>
+      <td><span class="severity sev-medium">MEDIUM</span></td>
+      <td>Stitch MCP generate_screen_from_text 高频 timeout（6/6 全部超时）</td>
+      <td>R3 耗时翻倍（31 min vs 15 min）。但 Generator 已能自适应用 edit_screens 绕过</td>
+      <td>
+        <strong>不修复</strong> — 外部依赖问题，Generator 自适应能力已验证良好<br><br>
+        可选：Generator SKILL.md 加提示"优先使用 edit_screens 而非 generate_screen_from_text"减少无效重试
+      </td>
+      <td class="decision-cell">
+        <select data-issue="ISS-004">
+          <option value="">-- 选择 --</option>
+          <option value="skip">不修复</option>
+          <option value="hint">加优先级提示</option>
+          <option value="modify">需修改</option>
+        </select>
+      </td>
+      <td class="comment-cell"><textarea data-issue="ISS-004" placeholder="补充意见..."></textarea></td>
+    </tr>
+    <tr>
+      <td><strong>ISS-007</strong></td>
+      <td><span class="severity sev-design">DESIGN</span></td>
+      <td>子 issue 只执行 Generator，不执行 Evaluator。是否需要子 issue 级验收？</td>
+      <td>
+        当前：end-of-run evaluation（仅父 issue 级）<br>
+        参考：<a href="https://www.anthropic.com/engineering/harness-design-long-running-apps" style="color:var(--accent)">Anthropic Harness Design</a>
+      </td>
+      <td>
+        <strong>方案 A: 仅父 issue 级（推荐）</strong> — 简单、低成本、符合 Anthropic 简化方向<br>
+        <strong>方案 B: 每个子 issue 都跑</strong> — 早发现但成本翻倍<br>
+        <strong>方案 C: 选择性</strong> — 平衡方案，作为 A 的升级路径<br><br>
+        建议先 A，观察 evaluator 质量后再决定是否升级
+      </td>
+      <td class="decision-cell">
+        <select data-issue="ISS-007">
+          <option value="">-- 选择 --</option>
+          <option value="plan-a">方案 A (仅父级)</option>
+          <option value="plan-b">方案 B (每个子级)</option>
+          <option value="plan-c">方案 C (选择性)</option>
+          <option value="defer">暂缓决策</option>
+        </select>
+      </td>
+      <td class="comment-cell"><textarea data-issue="ISS-007" placeholder="补充意见..."></textarea></td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>修复优先级建议</h2>
+<table>
+  <thead>
+    <tr>
+      <th>优先级</th>
+      <th>Issue</th>
+      <th>修改范围</th>
+      <th>理由</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>P0</strong></td>
+      <td>ISS-006 + ISS-001</td>
+      <td>planner/SKILL.md, orchestration/SKILL.md, patrol.sh</td>
+      <td>根因 + 直接后果，不修则 evaluator 永远无法正常触发</td>
+    </tr>
+    <tr>
+      <td><strong>P1</strong></td>
+      <td>ISS-005 + ISS-002</td>
+      <td>generator/SKILL.md, orchestration/SKILL.md</td>
+      <td>ISS-006 的连锁反应，加固防线避免类似场景再现</td>
+    </tr>
+    <tr>
+      <td><strong>P2</strong></td>
+      <td>ISS-003</td>
+      <td>patrol.sh</td>
+      <td>网络容错，减少无效空跑</td>
+    </tr>
+    <tr>
+      <td><strong>P3</strong></td>
+      <td>ISS-004, ISS-007</td>
+      <td>无 / 待决策</td>
+      <td>外部依赖 + 架构决策，不阻塞当前修复</td>
+    </tr>
+  </tbody>
+</table>
+
+<!-- Generate Feedback Section -->
+<div class="generate-section">
+  <button class="generate-btn" onclick="generatePrompt()">生成反馈 Prompt</button>
+</div>
+
+<div class="output-area" id="output-area">
+  <h2>生成的反馈 Prompt</h2>
+  <p class="subtitle">复制以下内容粘贴给 Claude Code 执行</p>
+  <pre id="output-text"></pre>
+  <button class="copy-btn" id="copy-btn" onclick="copyPrompt()">复制到剪贴板</button>
+</div>
+
+<script>
+function generatePrompt() {
+  const issues = ['ISS-006', 'ISS-001', 'ISS-005', 'ISS-002', 'ISS-003', 'ISS-004', 'ISS-007'];
+  const decisions = {};
+  const comments = {};
+
+  issues.forEach(id => {
+    const sel = document.querySelector(`select[data-issue="${id}"]`);
+    const txt = document.querySelector(`textarea[data-issue="${id}"]`);
+    if (sel) decisions[id] = sel.value || '(未选择)';
+    if (txt) comments[id] = txt.value.trim();
+  });
+
+  // Design questions
+  const designDecisions = {};
+  const designComments = {};
+
+  const phase15 = document.querySelector('input[name="phase15"]:checked');
+  designDecisions['Phase 1.5 硬防御'] = phase15 ? phase15.value : '(未选择)';
+  const phase15Comment = document.querySelector('textarea[data-design="phase15"]');
+  designComments['Phase 1.5 硬防御'] = phase15Comment ? phase15Comment.value.trim() : '';
+
+  const retryLayer = document.querySelector('input[name="retry-layer"]:checked');
+  designDecisions['Retry 层级'] = retryLayer ? retryLayer.value : '(未选择)';
+  const retryComment = document.querySelector('textarea[data-design="retry-layer"]');
+  designComments['Retry 层级'] = retryComment ? retryComment.value.trim() : '';
+
+  // Build prompt
+  let prompt = `根据以下人工反馈，对 docs/issues-tracker.md 中的 7 个 issue 执行修复。\n\n`;
+  prompt += `## Issue 决策\n\n`;
+
+  issues.forEach(id => {
+    const d = decisions[id];
+    const c = comments[id];
+    prompt += `### ${id}: ${d}\n`;
+    if (c) prompt += `评论: ${c}\n`;
+    prompt += `\n`;
+  });
+
+  prompt += `## 设计决策\n\n`;
+  Object.keys(designDecisions).forEach(key => {
+    prompt += `### ${key}: ${designDecisions[key]}\n`;
+    if (designComments[key]) prompt += `评论: ${designComments[key]}\n`;
+    prompt += `\n`;
+  });
+
+  prompt += `## 执行要求\n\n`;
+  prompt += `1. 按优先级顺序执行: P0 (ISS-006 + ISS-001) → P1 (ISS-005 + ISS-002) → P2 (ISS-003) → P3\n`;
+  prompt += `2. 只执行"采纳"或有明确方案选择的 issue\n`;
+  prompt += `3. "需修改"的 issue 按评论中的修改意见调整后执行\n`;
+  prompt += `4. "暂缓"和"不采纳"的 issue 跳过\n`;
+  prompt += `5. 修改完成后更新 docs/issues-tracker.md 中对应 issue 的状态\n`;
+  prompt += `6. 使用 /opsx:propose 创建修复提案\n`;
+
+  const outputArea = document.getElementById('output-area');
+  const outputText = document.getElementById('output-text');
+  outputText.textContent = prompt;
+  outputArea.classList.add('visible');
+  outputArea.scrollIntoView({ behavior: 'smooth' });
+}
+
+function copyPrompt() {
+  const text = document.getElementById('output-text').textContent;
+  navigator.clipboard.writeText(text).then(() => {
+    const btn = document.getElementById('copy-btn');
+    btn.textContent = '已复制!';
+    btn.classList.add('copied');
+    setTimeout(() => {
+      btn.textContent = '复制到剪贴板';
+      btn.classList.remove('copied');
+    }, 2000);
+  });
+}
+</script>
+
+</body>
+</html>
