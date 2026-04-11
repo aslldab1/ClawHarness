@@ -81,10 +81,15 @@ class Orchestrator:
         """
         issues = self.gh.list_harness_issues()
         queue: list[DispatchEntry] = []
+        seen: set[tuple[int, int | None, str | None]] = set()
 
         for issue in issues:
             entries = self._process_issue(issue)
-            queue.extend(entries)
+            for entry in entries:
+                key = (entry.issue, entry.child_issue, entry.skill)
+                if key not in seen:
+                    seen.add(key)
+                    queue.append(entry)
 
         self._write_dispatch_queue(queue)
         return queue

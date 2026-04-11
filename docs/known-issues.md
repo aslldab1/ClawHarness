@@ -41,6 +41,13 @@
 - **修复**: 改为逐个 label 查询后去重
 - **教训**: gh CLI 的 `--label` 参数是 AND 语义，不是 OR；多 label 查询必须分别请求
 
+### ISS-009: 子 issue 被 leaf 规则和 dispatch_children 双重派发
+- **状态**: 已修复
+- **症状**: dispatch-queue.json 中同一子 issue 出现两次，generator 被重复执行
+- **根因**: 子 issue 在 implementing 状态时，既被 `leaf_issue_implementing` 规则直接派发，又被父 issue 的 `has_open_implementing_children` → `dispatch_children` 再次派发
+- **修复**: orchestrator.run() 增加 `(issue, child_issue, skill)` 去重
+- **教训**: 多路径可达同一派发目标时必须在队列层去重
+
 ## 模块: Evaluator
 
 ### ISS-004: Stitch MCP generate_screen_from_text 高频 timeout

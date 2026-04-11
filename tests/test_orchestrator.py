@@ -246,6 +246,16 @@ transitions:
         assert entry.child_issue is None
         assert entry.branch == "harness/issue-103"
 
+    def test_run_deduplicates_dispatch_entries(self, tmp_path):
+        """Regression: same child dispatched by both leaf rule and parent dispatch_children."""
+        orch = self._make_orch(tmp_path)
+        # Mock run to return two entries with same key
+        entry = DispatchEntry(repo="owner/repo", issue=103, skill="generator", child_issue=104)
+        orch._process_issue = lambda issue: [entry, entry]  # type: ignore[assignment]
+        orch.gh.list_harness_issues.return_value = [{"number": 103}]
+        queue = orch.run()
+        assert len(queue) == 1
+
     def test_write_dispatch_queue(self, tmp_path):
         orch = self._make_orch(tmp_path)
         queue = [
