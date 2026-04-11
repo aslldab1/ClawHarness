@@ -167,14 +167,29 @@ class Orchestrator:
     def _build_dispatch_entry(
         self, issue: dict, skill: str, model: str
     ) -> DispatchEntry | None:
-        """Build a dispatch entry, running contract validation for generator."""
+        """Build a dispatch entry, running contract validation for generator.
+
+        For child issues (has parent), sets issue=parent, child_issue=child
+        so patrol.sh uses the single-branch model correctly.
+        """
         number = issue["number"]
-        branch = f"harness/issue-{number}"
+        body = issue.get("body", "") or ""
+
+        # Detect parent for single-branch model
+        parent_match = re.search(r"- parent: #(\d+)", body)
+        if parent_match:
+            parent_number = int(parent_match.group(1))
+            branch = f"harness/issue-{parent_number}"
+            issue_field = parent_number
+            child_field = number
+        else:
+            branch = f"harness/issue-{number}"
+            issue_field = number
+            child_field = None
 
         if skill == "generator":
             # Contract validation
             title = issue.get("title", "")
-            body = issue.get("body", "") or ""
             result = self.validator.validate_for_generator(title, body)
             if not result.passed:
                 logger.warning(
@@ -187,10 +202,11 @@ class Orchestrator:
 
         return DispatchEntry(
             repo=self.repo,
-            issue=number,
+            issue=issue_field,
             skill=skill,
             model=model,
             branch=branch,
+            child_issue=child_field,
         )
 
     def _dispatch_children(

@@ -35,3 +35,17 @@ transitions:
     actions:
       - type: dispatch_children
         target_label: "harness:implementing"
+
+  - name: leaf_issue_implementing
+    description: "叶子 issue（无子 issue 且有 parent）在 implementing → 派发 generator"
+    conditions:
+      - field: "children.count"
+        op: "=="
+        value: 0
+      - field: "issue.has_parent"
+        op: "=="
+        value: true
+    actions:
+      - type: dispatch
+        skill: generator
+        model: sonnet

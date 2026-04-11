@@ -34,6 +34,13 @@
 - **修复**: 替换为直接 file redirect (`> $LOG 2>&1`)
 - **教训**: 避免在长运行进程后使用管道 tee
 
+### ISS-008: list_harness_issues 使用 AND 逻辑导致零结果
+- **状态**: 已修复
+- **症状**: Python orchestrator 每轮返回 0 个 issue，无 dispatch
+- **根因**: `gh issue list --label "a,b,c"` 是 AND 逻辑（要求同时具有所有 label），实际每个 issue 只有一个 harness label
+- **修复**: 改为逐个 label 查询后去重
+- **教训**: gh CLI 的 `--label` 参数是 AND 语义，不是 OR；多 label 查询必须分别请求
+
 ## 模块: Evaluator
 
 ### ISS-004: Stitch MCP generate_screen_from_text 高频 timeout
