@@ -66,7 +66,10 @@ ClawHarness 是一个 Claude Code 插件，自动化 GitHub Issue 到 PR 的完�
 
 1. **轮询式 patrol 执行** — 通过 patrol-20rounds.sh 批量运行 patrol 轮次，观察 harness 的端到端行为
 2. **问题发现与记录** — 每轮 patrol 完成后，必须回顾该轮的 orchestration/dispatch/skill 日志，识别新问题
-3. **持续维护 known-issues.md** — 发现的问题立即记录到 `docs/known-issues.md`，包含状态、症状、根因、修复、教训五要素
+3. **持续维护 known-issues.md（目录+详情两层结构）**：
+   - `docs/known-issues.md` 是**索引文件**，每条问题用列表项描述，100 字以内涵盖：时间、问题影响、解决状态、解决方案，末尾附 `→ [现场复盘](issues/ISS-NNN.md)` 链接
+   - `docs/issues/ISS-NNN.md` 是**详细复盘文件**，包含完整现场日志、根因分析、修复 diff、回归测试、教训总结
+   - 发现新问题时：先在 known-issues.md 追加索引条目，再创建对应的详情文件
 4. **修复+回归测试** — 每个问题修复时必须补充对应的单元测试（`tests/`），防止回归
 5. **progress.log 自动追踪** — patrol.sh 每轮结束自动 append 摘要到 `workspace/progress.log`，dispatch 队列归档到 `workspace/archive/`
 
