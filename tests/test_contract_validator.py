@@ -123,6 +123,56 @@ class TestContractResult:
         assert "error2" in r.error_summary
 
 
+class TestFrontendDesignInfoVariants:
+    """Regression: ISS-011 — Planner uses 执行上下文 instead of 设计约束."""
+
+    def test_frontend_with_execution_context(self, validator):
+        """执行上下文 section should satisfy frontend design check."""
+        result = validator.validate_for_generator(
+            title="Create dashboard",
+            body=(
+                "## Harness Metadata\nhas_frontend: true\n"
+                "## 执行上下文 (CONTEXT)\n技术栈: Streamlit\n"
+                "## 任务描述\nimpl\n## 验收标准\n- [ ] ok → 验证: test"
+            ),
+        )
+        assert result.passed
+
+    def test_frontend_with_design_token(self, validator):
+        """Design Token mention should satisfy frontend design check."""
+        result = validator.validate_for_generator(
+            title="Create dashboard",
+            body=(
+                "has_frontend: true\nDesign Token 定义在 styles.py\n"
+                "## 任务描述\nimpl\n## 验收标准\n- [ ] ok → 验证: test"
+            ),
+        )
+        assert result.passed
+
+    def test_frontend_with_dev_package(self, validator):
+        """开发任务包 reference should satisfy frontend design check."""
+        result = validator.validate_for_generator(
+            title="Create dashboard",
+            body=(
+                "has_frontend: true\n开发任务包: docs/tasks/dev.md\n"
+                "## 任务描述\nimpl\n## 验收标准\n- [ ] ok → 验证: test"
+            ),
+        )
+        assert result.passed
+
+    def test_frontend_with_no_design_info_still_fails(self, validator):
+        """has_frontend: true with zero design info should still fail."""
+        result = validator.validate_for_generator(
+            title="Create dashboard",
+            body=(
+                "has_frontend: true\n"
+                "## 任务描述\nimpl\n## 验收标准\n- [ ] ok → 验证: test"
+            ),
+        )
+        assert not result.passed
+        assert any("前端任务缺少设计约束" in e for e in result.errors)
+
+
 class TestMultipleErrors:
     def test_accumulates_all_errors(self, validator):
         result = validator.validate_for_generator(

@@ -82,6 +82,10 @@ cp "$HARNESS_DIR/config/orchestration-claude.md" "$WORK_DIR/CLAUDE.md"
 # Shell-level guard: any issue stuck in planning/implementing/validating for
 # > 30 min gets force-reset to harness:new. This is a hard fallback regardless
 # of whether the orchestration LLM remembers to fix stale state.
+#
+# ISS-010 fix: Also check child issue updatedAt — if any child was updated
+# recently, the parent is not truly stuck (just waiting for orchestration
+# to catch up after a patrol gap).
 echo "[patrol] Phase 0: Hard timeout sweep ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
 TIMEOUT_THRESHOLD=$(python3 -c "
 from datetime import datetime, timedelta, timezone
@@ -93,6 +97,15 @@ for STUCK_LABEL in harness:planning harness:implementing harness:validating; do
       --json number,updatedAt \
       --jq ".[] | select(.updatedAt < \"$TIMEOUT_THRESHOLD\") | .number" 2>/dev/null || true)
   for ISSUE_NUM in $STUCK_NUMBERS; do
+    # Check if any child issue was updated recently (ISS-010)
+    CHILD_RECENT=$(gh issue list --repo "$REPO" --state all \
+        --search "parent: #$ISSUE_NUM in:body" \
+        --json number,updatedAt \
+        --jq "[.[] | select(.updatedAt >= \"$TIMEOUT_THRESHOLD\")] | length" 2>/dev/null || echo "0")
+    if [[ "$CHILD_RECENT" -gt 0 ]]; then
+      echo "[patrol] Issue #$ISSUE_NUM has recently-updated children, skipping timeout reset"
+      continue
+    fi
     echo "[patrol] Issue #$ISSUE_NUM stuck in $STUCK_LABEL > 30min, force-reset to harness:new"
     gh issue edit "$ISSUE_NUM" --repo "$REPO" \
       --remove-label "$STUCK_LABEL" \

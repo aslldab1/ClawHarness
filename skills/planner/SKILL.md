@@ -136,6 +136,11 @@ gh issue create --repo $REPO --title "Subtask: <描述>" --label harness:new --b
 - [ ] 标准2 → 验证: `curl -s http://... | jq .status`
 ```
 
+> **⚠️ has_frontend: true 时的必须条件**: 如果设置 `has_frontend: true`，body 中**必须**包含以下至少一项，否则会被合约校验拦截：
+> - `stitch_screens: [...]` — Stitch 设计稿 ID
+> - `设计约束:` — 明确的设计说明
+> - `## 执行上下文` — 包含设计参考、Design Token、开发任务包等
+
 **完整 PRP 模板**（大需求）：
 
 ```markdown

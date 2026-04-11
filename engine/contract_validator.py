@@ -63,9 +63,22 @@ class ContractValidator:
                 errors.append(f"缺少必需 section: {section}")
 
         # 3. Frontend design constraints
+        # Accept any of: stitch_screens in metadata, 设计约束 section,
+        # 执行上下文 section (contains design references), or Design Token mention.
+        # ISS-011: Planner often uses 执行上下文 instead of explicit 设计约束.
         if "has_frontend: true" in body:
-            if "stitch_screens" not in body and "设计约束" not in body:
-                errors.append("前端任务缺少设计约束 (stitch_screens 或设计说明)")
+            has_design_info = any(
+                kw in body
+                for kw in (
+                    "stitch_screens",
+                    "设计约束",
+                    "执行上下文",
+                    "Design Token",
+                    "开发任务包",
+                )
+            )
+            if not has_design_info:
+                errors.append("前端任务缺少设计约束 (stitch_screens/设计约束/执行上下文)")
 
         # 4. Vague acceptance criteria
         criteria_section = self._extract_section(body, "## 验收标准")

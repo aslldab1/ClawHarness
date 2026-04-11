@@ -72,3 +72,21 @@
 - **根因**: Planner 未区分 harness 内置流程（验收）和可拆分工作（代码实现）
 - **修复**: Planner SKILL.md 增加硬约束禁止创建验收类子 issue；contract_validator 在 dispatch 前校验
 - **教训**: Skill 输出必须有 schema 校验，不能信任 LLM 遵守规则
+
+## 模块: patrol.sh (Phase 0)
+
+### ISS-010: Phase 0 超时不检查子 issue 活跃度，误重置进行中的父 issue
+- **状态**: 已修复
+- **症状**: patrol 长时间未运行后（如几小时间隔），Phase 0 把子 issue 已全部完成的父 issue 强制回退到 harness:new，触发不必要的 re-plan
+- **根因**: Phase 0 只检查父 issue 的 updatedAt，不检查子 issue 的活跃度。patrol 间隔 > 30min 时，父 issue 看起来"卡住"但实际子任务���在推进
+- **修复**: Phase 0 在重置前检查子 issue updatedAt，如果有任何子 issue 在阈值���更新过则跳过重置
+- **教训**: 超时判断需要考虑关联实体的活跃度，不能只看单一实体
+
+## 模块: Contract Validator
+
+### ISS-011: 前端任务合约校验过严，Planner 模板不匹配
+- **状态**: 已修复
+- **症状**: Planner 创建的前端子 issue 被 contract_validator 拦截（缺少 stitch_screens 或设计约束），但 issue body 实际有充分的设计上下文（执行上下文 section）
+- **根因**: contract_validator 只认两个关键字（stitch_screens、设计约束）��但 Planner 使用完整 PRP 模板时把设计信息写在"执行上下文"section 中
+- **修复**: contract_validator 扩展为接受 5 个关键字（stitch_screens、设计约束、执行上下文、Design Token、开��任务包）；Planner SKILL.md 增加显式提醒
+- **教训**: 校验规则必须覆盖所有合法���板变体，而不仅仅是理想模板
