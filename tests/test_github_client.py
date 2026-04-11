@@ -147,6 +147,44 @@ class TestGitHubClientListHarnessIssues:
             result = client.list_harness_issues()
         assert result == []
 
+    def test_list_harness_issues_queries_each_label_separately(self):
+        """ISS-008 regression: must query per-label (OR), not comma-separated (AND)."""
+        issue_new = [{"number": 1, "title": "New"}]
+        issue_impl = [{"number": 2, "title": "Implementing"}]
+        client = GitHubClient(repo="owner/repo")
+
+        call_count = 0
+        def side_effect(args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            # Return different issues based on which label is being queried
+            label_idx = args.index("--label") + 1 if "--label" in args else -1
+            label_val = args[label_idx] if label_idx > 0 else ""
+            if label_val == "harness:new":
+                return _make_completed_process(stdout=json.dumps(issue_new))
+            elif label_val == "harness:implementing":
+                return _make_completed_process(stdout=json.dumps(issue_impl))
+            return _make_completed_process(stdout="[]")
+
+        with patch("subprocess.run", side_effect=side_effect):
+            result = client.list_harness_issues()
+
+        # Must make 6 separate calls (one per active label), not 1 comma-separated call
+        assert call_count == 6
+        numbers = {i["number"] for i in result}
+        assert numbers == {1, 2}
+
+    def test_list_harness_issues_deduplicates_by_number(self):
+        """Same issue returned by multiple label queries should appear once."""
+        shared_issue = [{"number": 5, "title": "Shared"}]
+        client = GitHubClient(repo="owner/repo")
+        with patch("subprocess.run") as mock_run:
+            # Every label query returns the same issue
+            mock_run.return_value = _make_completed_process(stdout=json.dumps(shared_issue))
+            result = client.list_harness_issues()
+        assert len(result) == 1
+        assert result[0]["number"] == 5
+
 
 class TestGitHubClientGetIssue:
     def test_get_issue_returns_dict(self):

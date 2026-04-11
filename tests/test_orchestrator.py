@@ -216,6 +216,36 @@ transitions:
         assert entry is None
         orch.gh.add_label.assert_called_once()
 
+    def test_child_issue_dispatch_uses_parent_branch(self, tmp_path):
+        """Regression: child issues must set issue=parent, child_issue=child."""
+        orch = self._make_orch(tmp_path)
+        child_issue = {
+            "number": 104,
+            "title": "Subtask: clean up",
+            "body": "## Harness Metadata\n- parent: #103\n\n## 任务描述\nClean up.\n## 验收标准\n- done → 验证: check",
+            "labels": [{"name": "harness:implementing"}],
+        }
+        entry = orch._build_dispatch_entry(child_issue, "generator", "sonnet")
+        assert entry is not None
+        assert entry.issue == 103  # parent number
+        assert entry.child_issue == 104  # child number
+        assert entry.branch == "harness/issue-103"  # parent branch
+
+    def test_parent_issue_dispatch_has_no_child_field(self, tmp_path):
+        """Parent issues should not set child_issue."""
+        orch = self._make_orch(tmp_path)
+        parent_issue = {
+            "number": 103,
+            "title": "Main task",
+            "body": "## 任务描述\nMain task.\n## 验收标准\n- done → 验证: check",
+            "labels": [{"name": "harness:implementing"}],
+        }
+        entry = orch._build_dispatch_entry(parent_issue, "planner", "opus")
+        assert entry is not None
+        assert entry.issue == 103
+        assert entry.child_issue is None
+        assert entry.branch == "harness/issue-103"
+
     def test_write_dispatch_queue(self, tmp_path):
         orch = self._make_orch(tmp_path)
         queue = [

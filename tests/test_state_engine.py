@@ -124,6 +124,86 @@ class TestMatch:
         assert result.label_actions[0].value == "harness:human-review"
 
 
+class TestImplementingLeafIssue:
+    """Regression: child issues in implementing must match leaf_issue_implementing."""
+
+    def _make_implementing_rules(self):
+        return {
+            "harness:implementing": StateRule(
+                state="harness:implementing",
+                transitions=(
+                    Transition(
+                        name="all_children_closed",
+                        description="all closed",
+                        conditions=(
+                            Condition("children.all_closed", "==", True),
+                            Condition("children.count", ">", 0),
+                        ),
+                        actions=(Action(type="set_label", value="harness:validating"),),
+                    ),
+                    Transition(
+                        name="has_open_implementing_children",
+                        description="has open impl children",
+                        conditions=(
+                            Condition("children.has_open_implementing", "==", True),
+                        ),
+                        actions=(Action(type="dispatch_children", target_label="harness:implementing"),),
+                    ),
+                    Transition(
+                        name="leaf_issue_implementing",
+                        description="leaf issue (no children, has parent)",
+                        conditions=(
+                            Condition("children.count", "==", 0),
+                            Condition("issue.has_parent", "==", True),
+                        ),
+                        actions=(Action(type="dispatch", skill="generator", model="sonnet"),),
+                    ),
+                ),
+            )
+        }
+
+    def test_leaf_child_matches_generator_dispatch(self):
+        rules = self._make_implementing_rules()
+        ctx = {
+            "children": {"count": 0, "all_closed": False, "has_open_implementing": False},
+            "issue": {"has_parent": True},
+        }
+        result = match(rules, "harness:implementing", ctx)
+        assert result is not None
+        assert result.transition_name == "leaf_issue_implementing"
+        assert result.dispatch_skill == "generator"
+
+    def test_parent_with_children_does_not_match_leaf(self):
+        rules = self._make_implementing_rules()
+        ctx = {
+            "children": {"count": 2, "all_closed": False, "has_open_implementing": True},
+            "issue": {"has_parent": False},
+        }
+        result = match(rules, "harness:implementing", ctx)
+        assert result is not None
+        assert result.transition_name == "has_open_implementing_children"
+
+    def test_parent_all_children_closed(self):
+        rules = self._make_implementing_rules()
+        ctx = {
+            "children": {"count": 3, "all_closed": True, "has_open_implementing": False},
+            "issue": {"has_parent": False},
+        }
+        result = match(rules, "harness:implementing", ctx)
+        assert result is not None
+        assert result.transition_name == "all_children_closed"
+
+    def test_parentless_no_children_no_match(self):
+        """A top-level issue with no children in implementing should not match leaf rule."""
+        rules = self._make_implementing_rules()
+        ctx = {
+            "children": {"count": 0, "all_closed": False, "has_open_implementing": False},
+            "issue": {"has_parent": False},
+        }
+        result = match(rules, "harness:implementing", ctx)
+        assert result is None
+
+
 class TestLoadRules:
     def test_load_from_dir(self, tmp_path):
         yaml_content = """
