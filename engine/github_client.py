@@ -123,27 +123,46 @@ class GitHubClient:
     # ------------------------------------------------------------------
 
     def list_harness_issues(self) -> list[dict]:
-        """Return all open issues that carry at least one ``harness:*`` label."""
-        output = self._run(
-            [
-                "gh",
-                "issue",
-                "list",
-                "--repo",
-                self._repo,
-                "--label",
-                "harness:new,harness:planning,harness:plan-review,"
-                "harness:implementing,harness:validating,"
-                "harness:human-review,harness:done,harness:blocked",
-                "--state",
-                "open",
-                "--json",
-                "number,title,body,labels,state,url",
-                "--limit",
-                "200",
-            ]
-        )
-        return json.loads(output)  # type: ignore[no-any-return]
+        """Return all open issues that carry at least one ``harness:*`` label.
+
+        ``gh issue list --label`` uses AND logic for comma-separated labels,
+        so we must query each label separately and deduplicate by issue number.
+        We skip terminal states (done, blocked) to reduce API calls.
+        """
+        active_labels = [
+            "harness:new",
+            "harness:planning",
+            "harness:plan-review",
+            "harness:implementing",
+            "harness:validating",
+            "harness:human-review",
+        ]
+        seen: set[int] = set()
+        results: list[dict] = []
+        for label in active_labels:
+            output = self._run(
+                [
+                    "gh",
+                    "issue",
+                    "list",
+                    "--repo",
+                    self._repo,
+                    "--label",
+                    label,
+                    "--state",
+                    "open",
+                    "--json",
+                    "number,title,body,labels,state,url",
+                    "--limit",
+                    "200",
+                ]
+            )
+            for issue in json.loads(output):
+                num = issue["number"]
+                if num not in seen:
+                    seen.add(num)
+                    results.append(issue)
+        return results
 
     def get_issue(self, number: int) -> dict:
         """Fetch a single issue by number."""
