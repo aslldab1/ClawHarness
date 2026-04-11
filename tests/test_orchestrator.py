@@ -256,6 +256,25 @@ transitions:
         queue = orch.run()
         assert len(queue) == 1
 
+    def test_reopen_failed_children_actually_reopens_issue(self, tmp_path):
+        """Regression (ISS-012): _reopen_failed_children must call reopen_issue,
+        not just add a comment, otherwise validating⇄implementing infinite loops."""
+        orch = self._make_orch(tmp_path)
+        orch.gh = MagicMock(spec=[
+            "list_child_issues", "reopen_issue", "add_comment",
+        ])
+        orch.gh.list_child_issues.return_value = [
+            {"number": 201, "state": "CLOSED"},
+            {"number": 202, "state": "OPEN"},
+            {"number": 203, "state": "CLOSED"},
+        ]
+        orch._reopen_failed_children({"number": 100})
+        # Both CLOSED children get reopened; the OPEN one is left alone.
+        assert orch.gh.reopen_issue.call_count == 2
+        orch.gh.reopen_issue.assert_any_call(201)
+        orch.gh.reopen_issue.assert_any_call(203)
+        assert orch.gh.add_comment.call_count == 2
+
     def test_write_dispatch_queue(self, tmp_path):
         orch = self._make_orch(tmp_path)
         queue = [

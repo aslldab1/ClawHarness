@@ -267,6 +267,7 @@ class Orchestrator:
             if child.get("state") == "CLOSED":
                 child_number = child["number"]
                 try:
+                    self.gh.reopen_issue(child_number)
                     self.gh.add_comment(
                         child_number,
                         "🔄 Orchestration: 重新打开以进行 Generator 重试",

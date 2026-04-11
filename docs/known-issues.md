@@ -37,3 +37,6 @@
 
 ### ISS-011 [已修复] 前端任务合约校验过严，Planner 模板不匹配
 **2026-04-12** | contract_validator 只认 stitch_screens/设计约束，但 Planner 用执行上下文 section 承载设计信息，导致合法子 issue 被 blocked。修复：扩展为 5 个关键字匹配。→ [现场复盘](issues/ISS-011.md)
+
+### ISS-012 [已修复] reopen_failed_children 未真正 reopen 导致 validating⇄implementing 死循环
+**2026-04-12** | Evaluator FAIL 后 orchestrator 触发 evaluator_fail_retry，但 _reopen_failed_children 只 add_comment 没调 gh issue reopen，子 issue 仍为 CLOSED；下一轮立即匹配 all_children_closed 把父 issue 推回 validating，再派发 evaluator，无限循环且无修复工作。修复：补 reopen_issue 调用。→ [现场复盘](issues/ISS-012.md)

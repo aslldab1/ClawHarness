@@ -312,3 +312,9 @@ class GitHubClient:
         self._run(
             ["gh", "issue", "close", str(number), "--repo", self._repo]
         )
+
+    def reopen_issue(self, number: int) -> None:
+        """Reopen issue *number*."""
+        self._run(
+            ["gh", "issue", "reopen", str(number), "--repo", self._repo]
+        )
