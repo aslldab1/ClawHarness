@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Orchestrator Engine — ClawHarness v2</title>
+<link rel="stylesheet" href="_shared.css">
+</head>
+<body>
+<script src="_shared.js"></script>
+<script>renderNav('orchestrator-engine.html');</script>
+
+<h1>Orchestrator Engine</h1>
+<p class="subtitle">Python 确定性编排 + YAML 状态规则 + LLM 异常恢复</p>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">1</span>设计概述</h2>
+
+<div class="callout callout-decision">
+  <h4>D-1: 混合模式</h4>
+  <p>Python 确定性代码处理所有可枚举的状态转换（95%+）。无法匹配任何 YAML 规则的异常状态，fallback 到 LLM 生成恢复建议（写入 progress.log），人工审核后执行。</p>
+</div>
+
+<p>涉及文件：</p>
+<table>
+  <tr><th>文件</th><th>职责</th><th>状态</th></tr>
+  <tr><td><code>engine/orchestrator.py</code></td><td>主入口：读 issue → state_engine 匹配 → contract_validator 校验 → 输出 dispatch-queue.json</td><td><span class="badge badge-new">NEW</span></td></tr>
+  <tr><td><code>engine/state_engine.py</code></td><td>加载 YAML 规则，条件-动作匹配</td><td><span class="badge badge-new">NEW</span></td></tr>
+  <tr><td><code>engine/human_review.py</code></td><td>slash command 解析（+ /approve-plan）</td><td>升级</td></tr>
+  <tr><td><code>rules/state-transitions/*.yaml</code></td><td>各状态的转换条件和动作</td><td><span class="badge badge-new">NEW</span></td></tr>
+  <tr><td><code>scripts/patrol.sh</code></td><td>Phase 1 调用 Python，移除 Phase 1.5</td><td>升级</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">2</span>patrol.sh 流程（升级后）</h2>
+
+<div class="diagram-wrap">
+  <canvas id="patrolFlow" width="1100" height="400"></canvas>
+  <div class="diagram-caption">图: patrol.sh 升级后流程 — Phase 1.5 已移除，Phase 1 改为 Python</div>
+</div>
+
+<script>
+(function() {
+  const c = document.getElementById('patrolFlow');
+  const ctx = c.getContext('2d');
+  C.clear(ctx, c.width, c.height);
+  C.title(ctx, c.width/2, 25, 'patrol.sh Execution Flow (v2)');
+
+  const phases = [
+    {x:100, y:90, w:180, h:80, label:'Phase 0', color:C.colors.red,
+     lines:['Hard Timeout Sweep','check parent + child','updatedAt > 30min','→ reset to new']},
+    {x:340, y:90, w:180, h:80, label:'Phase 1: Python', color:C.colors.green,
+     lines:['engine/orchestrator.py','state_engine.match()','contract_validator','→ dispatch-queue.json']},
+    {x:580, y:90, w:180, h:80, label:'Phase 1-LLM', color:C.colors.purple,
+     lines:['(条件触发)','仅处理 llm_fallback','异常 issue 恢复','写入 progress.log']},
+    {x:820, y:90, w:180, h:80, label:'Phase 2: Dispatch', color:C.colors.blue,
+     lines:['合约校验 gate','claude -p (planner/','generator/evaluator)','retry once on fail']},
+    {x:580, y:280, w:180, h:70, label:'Summary Archive', color:C.colors.orange,
+     lines:['→ progress.log','→ archive/summary-$TS.json','归档 dispatch-queue']},
+  ];
+
+  phases.forEach((p, i) => {
+    C.box(ctx, p.x, p.y, p.w, p.h, p.color, p.label, p.lines);
+    if (i < 3) C.arrow(ctx, p.x + p.w/2, p.y, phases[i+1].x - phases[i+1].w/2, phases[i+1].y, C.colors.muted);
+  });
+
+  // Phase 1 → Phase 1-LLM (conditional)
+  ctx.strokeStyle = C.colors.purple;
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([4,4]);
+  ctx.beginPath();
+  ctx.moveTo(340 + 90, 130);
+  ctx.lineTo(580 - 90, 130);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  C.label(ctx, 460, 145, 'has fallback entries', C.colors.purple, '9px');
+
+  // Phase 2 → Summary
+  C.arrow(ctx, 820, 130, 660, 245, C.colors.orange);
+  C.label(ctx, 750, 200, 'round complete', C.colors.muted, '9px');
+
+  // Rollback note
+  ctx.fillStyle = C.colors.muted;
+  ctx.font = '11px -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('HARNESS_USE_PYTHON_ORCH=0 → 回退到 claude -p Orchestration (旧 Phase 1)', c.width/2, 380);
+})();
+</script>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">3</span>状态规则引擎 (state_engine.py)</h2>
+
+<h3>3.1 YAML 规则格式</h3>
+
+<pre><code># rules/state-transitions/validating.yaml
+state: harness:validating
+transitions:
+  - name: evaluator_pass
+    conditions:
+      - meta.evaluator_result == "pass"
+    actions:
+      - set_label: harness:human-review
+      - dispatch: evaluator    # push branch + create Draft PR
+
+  - name: evaluator_fail_retry
+    conditions:
+      - meta.evaluator_result == "fail"
+      - meta.generator_attempts < 3
+    actions:
+      - set_label: harness:implementing
+      - reopen_failed_children: true
+
+  - name: evaluator_pending
+    conditions:
+      - meta.evaluator_result == "pending"
+    actions:
+      - dispatch: evaluator
+
+  - name: no_evaluator_result    # 替代 Phase 1.5 硬编码
+    conditions:
+      - meta.evaluator_result is null
+    actions:
+      - dispatch: evaluator</code></pre>
+
+<h3>3.2 匹配语义</h3>
+<table>
+  <tr><th>特性</th><th>行为</th></tr>
+  <tr><td>匹配顺序</td><td>同一 state 的规则按文件内定义顺序匹配，<strong>first-match</strong> 生效</td></tr>
+  <tr><td>条件操作符</td><td><code>==</code>, <code><</code>, <code>></code>, <code>is null</code>, <code>is not null</code></td></tr>
+  <tr><td>字段引用</td><td><code>meta.*</code>（harness:meta 字段）、<code>children.*</code>（子 issue 聚合）、<code>issue.*</code>（issue 属性）</td></tr>
+  <tr><td>无匹配</td><td>返回 None → orchestrator.py 生成 <code>llm_fallback</code> 条目</td></tr>
+  <tr><td>扩展</td><td>复杂条件可通过 Python 函数注册：<code>condition_fn: check_all_children_closed</code></td></tr>
+</table>
+
+<h3>3.3 完整状态规则覆盖</h3>
+<table>
+  <tr><th>State</th><th>YAML 文件</th><th>规则数</th><th>覆盖场景</th></tr>
+  <tr><td>harness:new</td><td>new.yaml</td><td>3</td><td>顶层 issue → planner / 子 issue 有 context → generator / 子 issue 无 context → planner</td></tr>
+  <tr><td>harness:implementing</td><td>implementing.yaml</td><td>3</td><td>子 issue new → 按 new 规则 / 子 issue implementing → generator / 全部关闭 → validating</td></tr>
+  <tr><td>harness:validating</td><td>validating.yaml</td><td>4</td><td>pass → human-review / fail retry → implementing / pending → evaluator / null → evaluator</td></tr>
+  <tr><td>harness:plan-review</td><td>plan-review.yaml</td><td>1</td><td>/approve-plan → implementing</td></tr>
+  <tr><td>harness:human-review</td><td>human-review.yaml</td><td>3</td><td>/approve → done / /reject → implementing / /replan → planning</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">4</span>Orchestrator 主流程 (orchestrator.py)</h2>
+
+<pre><code>class Orchestrator:
+    def __init__(self, repo, work_dir):
+        self.repo = repo
+        self.work_dir = work_dir
+        self.rules = state_engine.load_rules("rules/state-transitions/")
+        self.validator = ContractValidator()
+
+    def run(self) -> list[DispatchEntry]:
+        issues = self.fetch_harness_issues()
+        queue = []
+
+        for issue in issues:
+            meta = self.parse_harness_meta(issue)
+
+            # 1. 状态规则匹配
+            decision = state_engine.match(self.rules, issue, meta)
+
+            if decision is None:
+                # 2. 无匹配 → LLM fallback
+                queue.append(DispatchEntry(
+                    issue=issue.number,
+                    action="llm_fallback",
+                    reason=f"no rule matched state={issue.label}"
+                ))
+                continue
+
+            # 3. 执行 label 变更
+            for action in decision.label_actions:
+                self.execute_label_action(issue, action)
+
+            # 4. 如果需要 dispatch skill
+            if decision.dispatch_skill:
+                # 合约校验 (仅 generator)
+                if decision.dispatch_skill == "generator":
+                    result = self.validator.validate_for_generator(
+                        issue.child_title, issue.child_body)
+                    if not result.passed:
+                        self.block_issue(issue, result.errors)
+                        continue
+
+                queue.append(DispatchEntry(
+                    issue=issue.number,
+                    skill=decision.dispatch_skill,
+                    model=decision.model,
+                    branch=f"harness/issue-{issue.number}",
+                ))
+
+        self.write_dispatch_queue(queue)
+        return queue</code></pre>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">5</span>Phase 0 增强</h2>
+
+<div class="callout callout-warning">
+  <h4>A-2: 子 issue 活动检查</h4>
+  <p>Generator 只在子 issue 上发 comment（不更新父 issue）。如果 Generator 执行 > 30 分钟，父 issue 会被 Phase 0 误重置。修复：Phase 0 在重置前额外检查子 issue 的 updatedAt，有近期活动则跳过。</p>
+</div>
+
+<pre><code># Phase 0 增强伪代码
+for issue in stuck_issues:
+    if issue.updatedAt > threshold:
+        continue  # 父 issue 本身有活动
+
+    # 检查子 issue
+    children = gh_list_children(issue.number)
+    if any(child.updatedAt > threshold for child in children):
+        log(f"Skip reset #{issue.number}: child has recent activity")
+        continue
+
+    reset_to_new(issue)</code></pre>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">6</span>生命周期统一 (D-6)</h2>
+
+<table>
+  <tr><th>角色</th><th>Before</th><th>After</th></tr>
+  <tr><td><strong>Generator</strong></td><td>Step 8: 检查兄弟 → 切 validating</td><td>只关闭自己的子 issue（label → done）。<strong>不碰父 issue</strong></td></tr>
+  <tr><td><strong>Evaluator</strong></td><td>FAIL 时重开子 issue + 切 implementing</td><td>只写验收报告 + harness:meta。<strong>不切 label、不重开 issue</strong></td></tr>
+  <tr><td><strong>Orchestration</strong></td><td>与 Generator 共享转换职责</td><td><strong>唯一</strong>负责所有状态转换：children closed → validating, FAIL → reopen children</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">7</span>/approve-plan 命令 (A-1)</h2>
+
+<p><code>engine/human_review.py</code> 新增对 <code>harness:plan-review</code> 状态下 <code>/approve-plan</code> 命令的识别：</p>
+
+<pre><code># human_review.py 扩展
+PLAN_REVIEW_COMMANDS = {"/approve-plan": "approve_plan"}
+
+def parse_plan_review(comments, last_acked_id):
+    """识别 plan-review 状态下的 slash command"""
+    for comment in reversed(comments):
+        if comment["id"] <= last_acked_id:
+            break
+        if comment["author"]["is_bot"]:
+            continue
+        body = comment["body"].strip().lower()
+        if body in PLAN_REVIEW_COMMANDS:
+            return {
+                "command": PLAN_REVIEW_COMMANDS[body],
+                "ack_comment_id": comment["id"],
+            }
+    return {"command": ""}</code></pre>
+
+<p>Orchestration 检测到 <code>approve_plan</code> 后：切换 label <code>plan-review → implementing</code>。</p>
+
+</body>
+</html>

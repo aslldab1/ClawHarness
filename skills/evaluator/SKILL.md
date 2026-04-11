@@ -20,6 +20,7 @@ gh issue comment $ISSUE --repo $REPO --body '🔍 Evaluator 开始验收 ($(date
 - `repo`: GitHub 仓库 (owner/repo)
 - `issue`: 父 Issue 编号
 - `branch`: 特性分支名称
+- `harness_dir`: ClawHarness 仓库目录（用于定位 scripts/、skills/evaluator/guides/ 等资源）
 
 ## 执行步骤
 
@@ -77,6 +78,8 @@ print('PASS' if report.passed else 'FAIL')
 " <<< "$(git diff main...$BRANCH)"
 ```
 
+**严禁手动执行测试**：上述 validator.py 已经通过 YAML 规则自动运行了 pytest、lint、coverage 等全部检查。你**绝对不允许**再手动运行 `pytest`、`ruff`、`python3 -m pytest` 等命令——无论是全套还是子集。重复执行会导致 session 超时，无法进入后续的前端验收步骤。Layer A 的测试结果以 validator.py 输出为准，不需要二次验证。
+
 ### 4. Layer B — 任务级验收标准
 
 对每个子 issue：
@@ -87,6 +90,11 @@ print('PASS' if report.passed else 'FAIL')
 ```bash
 gh issue list --repo $REPO --search "parent: #$ISSUE in:body" --state all --json number,title,body
 ```
+
+**验收标准执行优先级 (S-4)**：如果验收标准包含 `→ 验证:` 后缀：
+1. 命令/API 验证 → 直接执行命令，用 exit code 或输出判断
+2. UI 验证步骤 → Playwright MCP 执行，截图确认
+3. 无 `→ 验证:` suffix → fallback 到 LLM 判断，在报告中标记 "missing validation method"
 
 ### 4.5. Layer C — 整体验收标准
 
@@ -103,17 +111,28 @@ gh api repos/$REPO/issues/$ISSUE/comments --jq '.[].body' | grep -A 100 '## 整�
 
 **如果父 issue 没有 `## 整体验收标准` section，跳过 Layer C**（向后兼容小需求和早期 issue）。
 
-### 5. 前端冒烟测试（真实浏览器）
+### 5. 前端冒烟测试 + 场景化验收
 
-**禁止只看 HTTP 200** —— Streamlit / Next / Vite 的首页即使 Python 导入失败也会返回 200（错误被渲染进页面 DOM）。必须用真实浏览器访问每个页面。
+#### 确定性增强 (E-1)
 
-**全部由 `scripts/frontend_smoke.py` 统一处理**：
+在 Layer A YAML 规则之外，Evaluator 应优先使用以下确定性检测手段，减少 LLM 主观判断：
+
+- **console.error 计数**: `grep -rn "console\.error\|console\.log" src/` — 命中即 WARN
+- **死链接检查**: 如果存在前端服务，检查页面内所有链接是否可达
+- **Python import 错误**: `python3 -c "import <module>"` — exit code 判断
+- **HTML 有效性**: 检查生成的 HTML 文件是否有语法错误
+
+> 原则：能用 exit code 判断的，不用 LLM。
+
+#### 5a. 前端冒烟测试（crash 检测 — 代码校验层）
+
+**禁止只看 HTTP 200** —— Streamlit / Next / Vite 的首页即使 Python 导入失败也会返回 200。必须用真实浏览器访问。
 
 ```bash
 mkdir -p "$WORK_DIR/services"
 export HARNESS_SERVICE_PID_FILE="$WORK_DIR/services/issue-$ISSUE.pid"
 
-python3 scripts/frontend_smoke.py \
+python3 "$harness_dir/scripts/frontend_smoke.py" \
   --skip-if-no-frontend \
   --project-dir . \
   --report "$WORK_DIR/frontend-smoke-$ISSUE.json" \
@@ -121,33 +140,34 @@ python3 scripts/frontend_smoke.py \
 SMOKE_EXIT=$?
 ```
 
-脚本职责（自动完成，不要手写启动命令）：
+- `SMOKE_EXIT == 0` + `SMOKE_PASS <URL>` → 可达，进入 5b
+- `SMOKE_EXIT == 0` + `SMOKE_PASS (no frontend to check)` → 非前端改动，跳过 5b
+- 非 0 → **Layer A FAIL**，整体 FAIL
 
-1. **自动检测框架** — Streamlit（扫 `import streamlit`）/ Node（看 `package.json`），带正确的 `PYTHONPATH`
-2. **选空闲端口**（从 8501 起）**后台启动服务**
-3. **自动发现页面** — Streamlit 会扫 `pages/` 目录生成所有 URL
-4. **Playwright headless 访问每一页**，检查：
-   - Python traceback 渲染到 DOM（`Traceback`、`ModuleNotFoundError` 等）
-   - 未渲染的 HTML 泄漏（`<span class="...">` 以纯文本出现 = `unsafe_allow_html` 漏设或 `st.expander(label=html)` 误用）
-   - 浏览器 console errors
-   - 4xx/5xx 网络请求（已过滤 Streamlit 的 `/_stcore/health` 等良性噪音）
-5. **每一页截图**，保存到 `$WORK_DIR/frontend-smoke-$ISSUE-shots/`
-6. **结果判定**：
-   - `SMOKE_EXIT == 0` + stdout 最后一行 `SMOKE_PASS <URL>` → 可达，进入下一步
-   - `SMOKE_EXIT == 0` + `SMOKE_PASS (no frontend to check)` → 非前端改动，直接跳过本步
-   - 非 0 → **Layer A FAIL**，整体 FAIL，禁止进入 human-review
+冒烟通过后：服务保持运行（PID 写入 `$WORK_DIR/services/issue-$ISSUE.pid`），evaluator 不允许 kill 服务。
 
-**可达后的行为**：
-- `HARNESS_SERVICE_PID_FILE` 已设置，脚本会自动把 `<PID> <PORT>` 写入该文件并**保留服务运行**
-- evaluator **不允许** 在本 step 里 kill 服务
-- 解析 stdout 的 `SMOKE_PASS http://localhost:PORT/` 拿到 URL，下一步 step 6 报告里会用到
+#### 5b. 场景化验收（动态加载指南）— 必须执行
 
-**失败时**：
-- 把 `$WORK_DIR/frontend-smoke-$ISSUE.json` 里的 `results[*].traceback_snippets / html_leaks / console_errors / failed_requests` 具体原因附到 Layer B 报告
-- 把失败页面的截图路径附到报告，方便人工查看
-- 脚本自己会 kill 掉启动失败的服务，不用手动清理
+**⚠️ 此步骤在 5a 冒烟通过后必须执行，不允许跳过。** 如果 diff 命中下表任何信号，你**必须**读取对应 guide 文件并按其流程完整执行所有 Tier。这是验收质量的核心保障。
 
-**本 step 不生成 issue 评论** —— URL 评论统一在 step 9（Draft PR 创建后）发布，确保评论里的 URL 和 Draft PR 一致。
+**检测信号 → 指南文件映射**：
+
+| 检测信号 | 指南文件 |
+|----------|----------|
+| diff 包含 `pages/`、`templates/`、`.html`、`.css`、`import streamlit`、`package.json` | `$harness_dir/skills/evaluator/guides/frontend-visual.md` |
+
+**执行方式**（严格按顺序）：
+1. 检查 diff 中的文件路径 — 逐个匹配上表信号（`git diff main...$BRANCH --name-only` 的输出）
+2. **如果命中任何信号**，立即用 Read tool 读取 `$harness_dir/skills/evaluator/guides/frontend-visual.md`
+3. **按 guide 中定义的 T1 → T2 → T3 → T4 顺序依次执行每个 Tier**
+4. 每个 Tier 的结果记录到验收报告的"前端质量"section
+5. **guide 中任何 Tier FAIL → 整体验收 FAIL**
+
+**严禁跳过**：即使 5a 冒烟通过、Layer A/B 全部 PASS，如果 diff 命中信号，也必须执行 5b。5b 的 Tier 验证是独立于 Layer A/B 的额外质量保障。
+
+**容错**：如果 guide 文件不存在，在报告中记录 WARN，不阻塞。
+
+**无场景命中时**：仅执行 Layer A/B/C，不加载任何 guide。
 
 ### 6. 发布验收报告
 
@@ -178,9 +198,27 @@ SMOKE_EXIT=$?
 |------|------|------|
 | 所有页面可正常访问 | PASS | Playwright 冒烟测试通过 |
 | 用户完整流程可走通 | FAIL | 从列表页跳转详情页返回 404 |
+
+### 前端质量（仅加载前端验收指南时展示）
+
+#### T1: 无障碍审计
+- 结果: PASS / FAIL / WARN
+- axe-core 违规: X critical, Y serious, Z moderate
+
+#### T2: 视觉质量
+| 页面 | 对比度 | 布局 | 排版 | 交互 | 整体 | 结果 |
+
+#### T3: 设计还原度
+| 页面 | 色彩 | 布局 | 层级 | 入口 | 结果 |
+
+#### T4: 功能可用性
+| 流程 | 步骤数 | 结果 | 说明 |
 ```
 
-**注意**：如果父 issue 没有 `## 整体验收标准`，报告中省略 Layer C section。
+**注意**：
+- 如果父 issue 没有 `## 整体验收标准`，报告中省略 Layer C section
+- 前端质量 section 仅在加载了前端验收指南（`guides/frontend-visual.md`）时展示
+- 前端质量任何 Tier FAIL → 整体验收 FAIL
 
 ### 7. 发布 Meta Comment
 
@@ -208,17 +246,19 @@ current_pr: PR_NUMBER
 
 当 label 切换为 `implementing`（重试）时：
 
-1. **Reopen 失败的子 issue** — 找到验收未通过的子 issue，重新打开并切换 label 为 `harness:implementing`
-2. **发布失败反馈 comment** — 在该子 issue 上说明哪些验收标准没通过、为什么没通过，让 Generator 能直接修复
+> **生命周期统一 (A-3)**：Evaluator 不再负责 reopen 子 issue。Evaluator 只在子 issue 上**发布失败反馈 comment**（说明哪些标准没通过、为什么），实际的 reopen 操作由 Orchestration 统一执行。
 
-```bash
-# 重新打开失败的子 issue（以 #91 为例）
-gh issue reopen $CHILD_ISSUE --repo $REPO
-gh issue edit $CHILD_ISSUE --repo $REPO --remove-label harness:done --add-label harness:implementing
-gh issue comment $CHILD_ISSUE --repo $REPO --body '验收反馈：...'
+1. **发布失败反馈 comment** — 在验收未通过的子 issue 上发布具体反馈，格式如下：
+
+```markdown
+## 验收反馈
+
+**失败标准**:
+- 标准 X: <具体原因>
+- 标准 Y: <具体原因>
+
+**建议修复方向**: <简要描述>
 ```
-
-这确保 Orchestration 下一轮能看到未关闭的子 issue 并派发 Generator 重试。
 
 当 label 切换为 `harness:blocked` 时（重试用尽，需要人工介入）：
 

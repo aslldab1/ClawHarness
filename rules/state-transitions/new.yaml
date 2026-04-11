@@ -1,0 +1,46 @@
+state: "harness:new"
+transitions:
+  - name: top_level_to_planner
+    description: "顶层 issue（无 parent）→ 派发 planner"
+    conditions:
+      - field: "issue.has_parent"
+        op: "=="
+        value: false
+    actions:
+      - type: set_label
+        value: "harness:planning"
+      - type: dispatch
+        skill: planner
+        model: opus
+
+  - name: child_with_context_to_generator
+    description: "子 issue 有完整上下文 → 派发 generator"
+    conditions:
+      - field: "issue.has_parent"
+        op: "=="
+        value: true
+      - field: "issue.has_required_sections"
+        op: "=="
+        value: true
+    actions:
+      - type: set_label
+        value: "harness:implementing"
+      - type: dispatch
+        skill: generator
+        model: sonnet
+
+  - name: child_without_context_to_planner
+    description: "子 issue 缺少上下文 → 派发 planner 补全"
+    conditions:
+      - field: "issue.has_parent"
+        op: "=="
+        value: true
+      - field: "issue.has_required_sections"
+        op: "=="
+        value: false
+    actions:
+      - type: set_label
+        value: "harness:planning"
+      - type: dispatch
+        skill: planner
+        model: opus

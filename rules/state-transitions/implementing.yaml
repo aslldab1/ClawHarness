@@ -1,0 +1,37 @@
+state: "harness:implementing"
+transitions:
+  - name: all_children_closed
+    description: "所有子 issue 已关闭 → 切到 validating"
+    conditions:
+      - field: "children.all_closed"
+        op: "=="
+        value: true
+      - field: "children.count"
+        op: ">"
+        value: 0
+    actions:
+      - type: set_label
+        value: "harness:validating"
+      - type: dispatch
+        skill: evaluator
+        model: sonnet
+
+  - name: has_open_new_children
+    description: "有子 issue 是 new 状态 → 按 new 规则处理（由 orchestrator 递归）"
+    conditions:
+      - field: "children.has_open_new"
+        op: "=="
+        value: true
+    actions:
+      - type: dispatch_children
+        target_label: "harness:new"
+
+  - name: has_open_implementing_children
+    description: "有子 issue 在 implementing → 派发 generator"
+    conditions:
+      - field: "children.has_open_implementing"
+        op: "=="
+        value: true
+    actions:
+      - type: dispatch_children
+        target_label: "harness:implementing"

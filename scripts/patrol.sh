@@ -102,59 +102,35 @@ for STUCK_LABEL in harness:planning harness:implementing harness:validating; do
   done
 done
 
-# ---- Phase 1: Orchestration ----
-ORCH_SKILL="$HARNESS_DIR/skills/orchestration/SKILL.md"
+# ---- Phase 1: Orchestration (Python engine or LLM fallback) ----
+HARNESS_USE_PYTHON_ORCH="${HARNESS_USE_PYTHON_ORCH:-1}"
 ORCH_LOG="$WORK_DIR/logs/orchestration-$TS.log"
+QUEUE="$WORK_DIR/dispatch-queue.json"
 
-echo "[patrol] Phase 1: Orchestration ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
+echo "[patrol] Phase 1: Orchestration ($(date -u +%Y-%m-%dT%H:%M:%SZ)) [python=$HARNESS_USE_PYTHON_ORCH]"
 
-# Orchestration 在隔离的 work-dir 中运行，CLAUDE.md 已 copy 到位
-# 直接 file redirect 而非 | tee — 避免 tee 进程在 claude -p 退出后未及时
-# 收到 EOF 而残留卡死 patrol 进程 (P7 修复)。需要实时输出请 `tail -f $LOG`。
-echo "[patrol] orchestration log -> $ORCH_LOG (tail -f to follow)"
-(cd "$WORK_DIR" && claude -p --dangerously-skip-permissions "$(strip_frontmatter "$ORCH_SKILL")
+if [[ "$HARNESS_USE_PYTHON_ORCH" == "1" ]]; then
+  # v2: Python deterministic orchestrator
+  echo "[patrol] orchestration log -> $ORCH_LOG (tail -f to follow)"
+  HARNESS_REPO="$REPO" HARNESS_WORK_DIR="$WORK_DIR" HARNESS_DIR="$HARNESS_DIR" \
+    python3 -m engine.orchestrator > "$ORCH_LOG" 2>&1 \
+    || echo "[patrol] WARNING: python orchestrator exited non-zero"
+else
+  # v1 fallback: LLM-based orchestration
+  ORCH_SKILL="$HARNESS_DIR/skills/orchestration/SKILL.md"
+  echo "[patrol] orchestration log -> $ORCH_LOG (tail -f to follow)"
+  (cd "$WORK_DIR" && claude -p --dangerously-skip-permissions "$(strip_frontmatter "$ORCH_SKILL")
 
 repo: $REPO
 project_dir: $PROJECT_DIR
 work_dir: $WORK_DIR" \
-  --model opus \
-  --verbose --output-format stream-json \
-  ) > "$ORCH_LOG" 2>&1 || echo "[patrol] WARNING: orchestration exited non-zero"
-
-QUEUE="$WORK_DIR/dispatch-queue.json"
-
-# ---- Phase 1.5: Dispatch-queue validation (硬防御) ----
-# Deterministic guard: any harness:validating issue MUST have an evaluator
-# or generator (rollback) entry in the queue. If missing, force-inject evaluator.
-echo "[patrol] Phase 1.5: Dispatch-queue validation ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
-VALIDATING_NUMBERS=$(gh issue list --repo "$REPO" \
-    --label "harness:validating" --state open \
-    --json number --jq '.[].number' 2>/dev/null || true)
-if [[ -n "$VALIDATING_NUMBERS" ]] && [[ -f "$QUEUE" ]]; then
-  for V_ISSUE in $VALIDATING_NUMBERS; do
-    # Check if queue has evaluator or generator entry for this issue
-    HAS_ENTRY=$(jq --argjson issue "$V_ISSUE" \
-      '[.[] | select(.issue == $issue and (.skill == "evaluator" or .skill == "generator"))] | length' \
-      "$QUEUE" 2>/dev/null || echo "0")
-    if [[ "$HAS_ENTRY" == "0" ]]; then
-      echo "[patrol] Phase 1.5: Force-injected evaluator for validating issue #$V_ISSUE"
-      BRANCH="harness/issue-${V_ISSUE}"
-      jq --argjson issue "$V_ISSUE" --arg repo "$REPO" --arg branch "$BRANCH" \
-        '. + [{"repo": $repo, "issue": $issue, "branch": $branch, "action": "evaluate", "skill": "evaluator", "model": "sonnet"}]' \
-        "$QUEUE" > "$QUEUE.tmp" && mv "$QUEUE.tmp" "$QUEUE"
-    fi
-  done
-elif [[ -n "$VALIDATING_NUMBERS" ]] && [[ ! -f "$QUEUE" ]]; then
-  # Queue doesn't exist but there are validating issues — create it
-  echo "[]" > "$QUEUE"
-  for V_ISSUE in $VALIDATING_NUMBERS; do
-    echo "[patrol] Phase 1.5: Force-injected evaluator for validating issue #$V_ISSUE (queue was empty)"
-    BRANCH="harness/issue-${V_ISSUE}"
-    jq --argjson issue "$V_ISSUE" --arg repo "$REPO" --arg branch "$BRANCH" \
-      '. + [{"repo": $repo, "issue": $issue, "branch": $branch, "action": "evaluate", "skill": "evaluator", "model": "sonnet"}]' \
-      "$QUEUE" > "$QUEUE.tmp" && mv "$QUEUE.tmp" "$QUEUE"
-  done
+    --model opus \
+    --verbose --output-format stream-json \
+    ) > "$ORCH_LOG" 2>&1 || echo "[patrol] WARNING: orchestration exited non-zero"
 fi
+
+# Phase 1.5 removed — validating force-inject logic is now built into
+# YAML state rules (validating.yaml: evaluator_pending rule).
 
 if [[ ! -f "$QUEUE" ]] || [[ "$(jq length "$QUEUE" 2>/dev/null)" == "0" ]]; then
   echo "[patrol] No tasks to dispatch"
@@ -162,6 +138,17 @@ if [[ ! -f "$QUEUE" ]] || [[ "$(jq length "$QUEUE" 2>/dev/null)" == "0" ]]; then
 fi
 
 echo "[patrol] Phase 2: Dispatching $(jq length "$QUEUE") tasks"
+
+# ---- Helper: retry wrapper for claude -p (O-3) ----
+run_with_retry() {
+  local label="$1"; shift
+  "$@" && return 0
+  echo "[patrol] WARNING: $label failed, retrying in 30s..."
+  sleep 30
+  "$@" && return 0
+  echo "[patrol] WARNING: $label failed after retry"
+  return 1
+}
 
 # ---- Phase 2: Dispatch ----
 jq -c '.[]' "$QUEUE" | while read -r entry; do
@@ -196,10 +183,11 @@ issue: $ISSUE"
 human_feedback: $HUMAN_FEEDBACK"
 
       echo "[patrol] planner log -> $LOG (tail -f to follow)"
-      (cd "$PROJECT_DIR" && claude -p --dangerously-skip-permissions "$PLANNER_PROMPT" \
-        --model "$MODEL" \
-        --verbose --output-format stream-json \
-        ) > "$LOG" 2>&1 || echo "[patrol] WARNING: planner exited non-zero for #$ISSUE"
+      run_with_retry "planner #$ISSUE" \
+        sh -c "cd \"$PROJECT_DIR\" && claude -p --dangerously-skip-permissions \"\$1\" \
+          --model \"$MODEL\" \
+          --verbose --output-format stream-json" -- "$PLANNER_PROMPT" \
+        > "$LOG" 2>&1 || echo "[patrol] WARNING: planner exited non-zero for #$ISSUE"
       ;;
 
     generator)
@@ -213,11 +201,24 @@ issue: ${CHILD:-$ISSUE}"
       [[ -n "$HUMAN_FEEDBACK" ]] && GENERATOR_PROMPT="$GENERATOR_PROMPT
 human_feedback: $HUMAN_FEEDBACK"
 
+      # S-5: 父 issue 上下文注入（PRP 自包含的安全网）
+      PARENT_NUM=$(gh issue view "${CHILD:-$ISSUE}" --repo "$REPO" --json body \
+        --jq '.body' 2>/dev/null | grep -oE 'parent: #[0-9]+' | grep -oE '[0-9]+' || true)
+      if [[ -n "$PARENT_NUM" ]]; then
+        PARENT_CONTEXT=$(gh issue view "$PARENT_NUM" --repo "$REPO" --json title,body \
+          --jq '"## 父 issue 上下文\n标题: " + .title + "\n" + .body' 2>/dev/null \
+          | head -100 || true)
+        [[ -n "$PARENT_CONTEXT" ]] && GENERATOR_PROMPT="$GENERATOR_PROMPT
+
+$PARENT_CONTEXT"
+      fi
+
       echo "[patrol] generator log -> $LOG (tail -f to follow)"
-      (cd "$WT_DIR" && claude -p --dangerously-skip-permissions "$GENERATOR_PROMPT" \
-        --model "$MODEL" \
-        --verbose --output-format stream-json \
-        ) > "$LOG" 2>&1 || echo "[patrol] WARNING: generator exited non-zero for #${CHILD:-$ISSUE}"
+      run_with_retry "generator #${CHILD:-$ISSUE}" \
+        sh -c "cd \"$WT_DIR\" && claude -p --dangerously-skip-permissions \"\$1\" \
+          --model \"$MODEL\" \
+          --verbose --output-format stream-json" -- "$GENERATOR_PROMPT" \
+        > "$LOG" 2>&1 || echo "[patrol] WARNING: generator exited non-zero for #${CHILD:-$ISSUE}"
       ;;
 
     evaluator)
@@ -226,15 +227,18 @@ human_feedback: $HUMAN_FEEDBACK"
       ensure_worktree "$WT_DIR" "$BRANCH"
       CWD="$WT_DIR"
       [[ ! -d "$CWD" ]] && CWD="$PROJECT_DIR"
-      echo "[patrol] evaluator log -> $LOG (tail -f to follow)"
-      (cd "$CWD" && claude -p --dangerously-skip-permissions "$(strip_frontmatter "$SKILL_FILE")
+      EVALUATOR_PROMPT="$(strip_frontmatter "$SKILL_FILE")
 
 repo: $REPO
 issue: $ISSUE
-branch: $BRANCH" \
-        --model "$MODEL" \
-        --verbose --output-format stream-json \
-        ) > "$LOG" 2>&1 || echo "[patrol] WARNING: evaluator exited non-zero for #$ISSUE"
+branch: $BRANCH
+harness_dir: $HARNESS_DIR"
+      echo "[patrol] evaluator log -> $LOG (tail -f to follow)"
+      run_with_retry "evaluator #$ISSUE" \
+        sh -c "cd \"$CWD\" && claude -p --dangerously-skip-permissions \"\$1\" \
+          --model \"$MODEL\" \
+          --verbose --output-format stream-json" -- "$EVALUATOR_PROMPT" \
+        > "$LOG" 2>&1 || echo "[patrol] WARNING: evaluator exited non-zero for #$ISSUE"
       ;;
 
     *)
@@ -243,6 +247,19 @@ branch: $BRANCH" \
   esac
 done
 
-# ---- Cleanup ----
+# ---- Cleanup & Summary Archive (O-4) ----
 mv "$QUEUE" "$WORK_DIR/archive/queue-$TS.json"
-echo "[patrol] Round $TS complete ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
+
+# Generate round summary and append to progress.log
+ROUND_END=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+DISPATCHED_COUNT=$(jq length "$WORK_DIR/archive/queue-$TS.json" 2>/dev/null || echo "0")
+cat >> "$WORK_DIR/progress.log" <<EOF
+
+--- round: $TS
+timestamp: $ROUND_END
+dispatched_count: $DISPATCHED_COUNT
+queue_file: archive/queue-$TS.json
+---
+EOF
+
+echo "[patrol] Round $TS complete ($ROUND_END)"

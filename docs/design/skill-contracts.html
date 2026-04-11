@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Skill Contracts — ClawHarness v2</title>
+<link rel="stylesheet" href="_shared.css">
+</head>
+<body>
+<script src="_shared.js"></script>
+<script>renderNav('skill-contracts.html');</script>
+
+<h1>Skill Contracts</h1>
+<p class="subtitle">PRP 自包含子 issue + 合约校验 + Generator Pre-flight + 验收可验证化</p>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">1</span>问题与设计目标</h2>
+
+<p>两个系统性断裂：</p>
+<ol>
+  <li><strong>Skill 间衔接断裂</strong>：Planner 创建 "验收" 类子 issue → Orchestration 按规则派发 Generator → Generator 把验收逻辑当代码实现。根因：无 schema 校验</li>
+  <li><strong>跨轮次上下文断裂</strong>：Generator 新会话只读子 issue body，但 body 常常缺少设计约束、代码惯例、执行上下文 → 凭空实现</li>
+</ol>
+
+<div class="callout callout-principle">
+  <h4>PRP "493 号准则"</h4>
+  <p>"A developer unfamiliar with this codebase should be able to implement the feature using ONLY this plan, without searching the codebase or asking questions." — 每个子 issue body 就是一份 mini PRP plan。</p>
+</div>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">2</span>合约校验层 (contract_validator.py)</h2>
+
+<div class="diagram-wrap">
+  <canvas id="contractFlow" width="1000" height="250"></canvas>
+  <div class="diagram-caption">图: Dispatch 合约校验流程 — 校验失败直接 blocked，不派发</div>
+</div>
+
+<script>
+(function() {
+  const c = document.getElementById('contractFlow');
+  const ctx = c.getContext('2d');
+  C.clear(ctx, c.width, c.height);
+
+  C.box(ctx, 120, 100, 160, 50, C.colors.blue, 'Orchestrator', ['dispatch entry']);
+  C.box(ctx, 350, 100, 180, 50, C.colors.orange, 'Contract Validator', ['validate_for_generator()']);
+  C.box(ctx, 600, 60, 140, 40, C.colors.green, 'PASS', ['→ dispatch skill']);
+  C.box(ctx, 600, 150, 140, 40, C.colors.red, 'FAIL', ['→ harness:blocked']);
+  C.box(ctx, 820, 150, 170, 50, C.colors.red, 'Issue Comment', ['列出具体缺失项','等待人工修复']);
+
+  C.arrow(ctx, 200, 100, 260, 100, C.colors.muted);
+  C.arrow(ctx, 440, 85, 530, 60, C.colors.green);
+  C.arrow(ctx, 440, 115, 530, 150, C.colors.red);
+  C.arrow(ctx, 670, 150, 735, 150, C.colors.red);
+})();
+</script>
+
+<h3>2.1 校验规则</h3>
+
+<pre><code>class ContractValidator:
+    FORBIDDEN_KEYWORDS = ['验收', '评测', 'evaluator', 'e2e test', 'acceptance']
+    REQUIRED_SECTIONS = ['## 任务描述', '## 验收标准']
+    VAGUE_CRITERIA = ['功能正常', '页面美观', '用户体验好', '正常工作']
+
+    def validate_for_generator(self, title: str, body: str) -> ContractResult:
+        errors = []
+
+        # 1. 禁止验收/评测类子 issue (D-4)
+        if any(kw in title.lower() for kw in self.FORBIDDEN_KEYWORDS):
+            errors.append(f"禁止创建验收类子 issue: title 包含 '{kw}'")
+
+        # 2. 必需 section 检查
+        for section in self.REQUIRED_SECTIONS:
+            if section not in body:
+                errors.append(f"缺少必需 section: {section}")
+
+        # 3. 前端设计约束 (has_frontend=true 时)
+        if 'has_frontend: true' in body:
+            if 'stitch_screens' not in body and '设计约束' not in body:
+                errors.append("前端任务缺少设计约束 (stitch_screens 或设计说明)")
+
+        # 4. 模糊验收标准
+        criteria_section = extract_after(body, '## 验收标准')
+        for vague in self.VAGUE_CRITERIA:
+            if vague in criteria_section:
+                errors.append(f"验收标准过于模糊: '{vague}'")
+
+        return ContractResult(passed=len(errors)==0, errors=errors)</code></pre>
+
+<h3>2.2 集成方式</h3>
+<table>
+  <tr><th>位置</th><th>行为</th></tr>
+  <tr><td><code>engine/orchestrator.py</code></td><td>dispatch generator 前调用 <code>validate_for_generator()</code></td></tr>
+  <tr><td><code>patrol.sh Phase 2</code></td><td>backup：dispatch 前额外调用 Python 校验（兜底）</td></tr>
+  <tr><td>校验失败</td><td>跳过 dispatch → 切 label 到 <code>harness:blocked</code> → 在 issue 上评论缺失项</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">3</span>Planner PRP 分级模板 (D-3)</h2>
+
+<div class="callout callout-decision">
+  <h4>D-3: 按复杂度分级</h4>
+  <p>简单任务（单文件、无新依赖）→ 精简模板。高复杂度（多模块、前端、新依赖）→ 完整 PRP 模板。判断在 Planner Step 4（评估规模）中完成。</p>
+</div>
+
+<h3>3.1 精简模板（简单任务）</h3>
+
+<pre><code>## Harness Metadata
+- parent: #N
+- depends_on: []
+- complexity: low
+- has_frontend: false
+
+## 任务描述
+&lt;具体要做什么&gt;
+
+## 验收标准
+- [ ] 标准1 → 验证: `pytest tests/test_x.py::test_name -v`
+- [ ] 标准2 → 验证: `curl -s http://... | jq .status`</code></pre>
+
+<h3>3.2 完整 PRP 模板（高复杂度）</h3>
+
+<pre><code>## Harness Metadata
+- parent: #N
+- depends_on: [#91, #92]
+- complexity: high
+- has_frontend: true
+- stitch_screens: [screen_id_1, screen_id_2]
+
+## 执行上下文 (CONTEXT)
+- 技术栈: Python 3.11 + Streamlit 1.32 + PostgreSQL 15
+- 相关文件:
+  - src/pages/dashboard.py:1-50 (现有 Dashboard 页面)
+  - src/utils/db.py:20-35 (数据库查询工具)
+- 设计约束:
+  - 配色方案: 浅色主题，主色 #2563EB
+  - 布局: 左侧导航 + 右侧主内容区
+  - Stitch screen: c66680081fd242dda3daa11a4883faa0
+
+## 代码库惯例 (PATTERNS TO MIRROR)
+### NAMING_CONVENTION
+// SOURCE: src/pages/dashboard.py:5-8
+def render_dashboard():
+    st.set_page_config(page_title="Dashboard", layout="wide")
+    st.title("Dashboard")
+
+### ERROR_HANDLING
+// SOURCE: src/utils/db.py:22-28
+try:
+    result = db.execute(query)
+except DBError as e:
+    st.error(f"数据库查询失败: {e}")
+    return None
+
+## 任务描述 (ACTION)
+1. 创建 src/pages/results.py — 实现结果展示页面
+2. MIRROR: NAMING_CONVENTION 中的页面结构
+3. 从 db.py 查询评测结果数据，展示为表格 + 图表
+
+## 已知陷阱 (GOTCHAS)
+- st.set_page_config 必须是第一个 Streamlit 调用
+- 禁止使用框架默认暗色主题，必须用浅色主题
+- ISS-003: 注意数据库连接超时处理
+
+## 验收标准 (VALIDATE)
+- [ ] Results 页面可访问 → 验证: 打开 /Results → 页面加载无报错
+- [ ] 数据表格显示评测结果 → 验证: 至少 1 行数据可见
+- [ ] 配色与设计稿一致 → 验证: 截图对比，浅色主题 + 主色 #2563EB
+- [ ] 测试覆盖率 >= 80% → 验证: `pytest --cov=src/pages --cov-report=term`</code></pre>
+
+<h3>3.3 Planner 自检步骤</h3>
+
+<p>Planner 在创建每个<strong>高复杂度</strong>子 issue 前，必须逐项确认：</p>
+<ol>
+  <li>CONTEXT section 是否包含所有影响实现方式的信息？</li>
+  <li>PATTERNS section 是否抄录了代码库中的<strong>实际代码片段</strong>（带 SOURCE 引用）？</li>
+  <li>GOTCHAS section 是否覆盖了 known-issues.md 中该模块的已知问题？</li>
+  <li>VALIDATE section 的每条标准是否有明确的检查方式？</li>
+  <li>前端任务是否在 CONTEXT 中写明 Stitch screen ID + 核心设计意图？</li>
+</ol>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">4</span>Generator Pre-flight (S-3)</h2>
+
+<p>Generator SKILL.md Step 2.5 — 在读取子 issue（Step 2）和开始 TDD（Step 4）之间：</p>
+
+<table>
+  <tr><th>检查项</th><th>判断标准</th><th>缺失时动作</th></tr>
+  <tr><td>技术栈</td><td>知道用什么框架/语言</td><td>读 CLAUDE.md 补全</td></tr>
+  <tr><td>相关文件</td><td>知道要改哪些文件</td><td>搜索代码库确认</td></tr>
+  <tr><td>代码惯例</td><td>有 PATTERNS section 或读了现有代码</td><td>搜索同类文件抄录 pattern</td></tr>
+  <tr><td>设计约束</td><td>前端任务有配色/布局要求</td><td><span class="badge badge-critical">STOP</span> "NEEDS_CONTEXT: 缺少设计约束"</td></tr>
+  <tr><td>验收方式</td><td>每条标准知道怎么验证</td><td>补全检查方式后继续</td></tr>
+</table>
+
+<div class="callout callout-warning">
+  <h4>关键规则</h4>
+  <p>如果 <code>## 执行上下文</code> 为空或只有 "参考父 issue" 等间接引用，<strong>禁止继续实现</strong>。在子 issue 上评论 "NEEDS_CONTEXT: 执行上下文不完整" 并退出。S-5（父 issue 上下文自动注入）是 fallback，减少实际触发频率。</p>
+</div>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">5</span>验收标准可验证化 (S-4)</h2>
+
+<h3>5.1 格式要求</h3>
+<p>每条验收标准必须遵循格式：</p>
+<pre><code>- [ ] &lt;标准描述&gt; → 验证: &lt;具体检查方式&gt;</code></pre>
+
+<h3>5.2 验证方式分类</h3>
+<table>
+  <tr><th>类型</th><th>示例</th><th>Evaluator 执行方式</th></tr>
+  <tr><td>命令验证</td><td><code>→ 验证: pytest tests/test_api.py -v</code></td><td>执行命令，用 exit code 判断</td></tr>
+  <tr><td>API 验证</td><td><code>→ 验证: curl -s http://localhost:8000/api/comments | jq .status</code></td><td>执行命令，检查输出</td></tr>
+  <tr><td>UI 验证</td><td><code>→ 验证: 打开 /dashboard → 确认卡片数量为 3</code></td><td>Playwright 操作 + 截图</td></tr>
+  <tr><td>截图对比</td><td><code>→ 验证: 截图对比 Stitch screen c666...</code></td><td>Playwright 截图 + LLM 对比</td></tr>
+</table>
+
+<h3>5.3 Evaluator 执行优先级</h3>
+<ol>
+  <li>如果有命令/API 验证 → 执行命令，用结果判断</li>
+  <li>如果有 UI 验证步骤 → Playwright 执行，截图确认</li>
+  <li>如果无 <code>→ 验证:</code> suffix → fallback 到 LLM 判断，在报告中标记 "missing validation method"</li>
+</ol>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">6</span>Evaluator 反馈规范 (G-1)</h2>
+
+<p>Generator 重试时读取 Evaluator 反馈的明确位置：</p>
+<table>
+  <tr><th>信息源</th><th>位置</th><th>内容</th></tr>
+  <tr><td>详细反馈</td><td>子 issue 上最新的包含 "验收反馈" 的 comment</td><td>哪些标准没通过、为什么、建议修复方向</td></tr>
+  <tr><td>摘要原因</td><td>父 issue harness:meta 的 <code>last_fail_reason</code></td><td>一句话失败原因</td></tr>
+</table>
+
+<p>Generator Step 2 升级：重试场景下，先读子 issue 最新 "验收反馈" comment → 再读父 issue meta 的 last_fail_reason → 基于反馈写第一条失败测试。</p>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">7</span>父 issue 上下文注入 (S-5)</h2>
+
+<p>patrol.sh dispatch Generator 时自动注入父 issue 摘要（S-1 的 fallback 安全网）：</p>
+
+<pre><code># patrol.sh Phase 2 generator 分支
+PARENT=$(gh issue view $CHILD --repo $REPO --json body \
+  --jq '.body' | grep -oP 'parent: #\K\d+')
+
+if [[ -n "$PARENT" ]]; then
+  PARENT_CONTEXT=$(gh issue view $PARENT --repo $REPO --json title,body \
+    --jq '"## 父 issue 上下文\n标题: " + .title + "\n" + .body' \
+    | head -100)  # 限制长度
+  GENERATOR_PROMPT="$GENERATOR_PROMPT
+
+$PARENT_CONTEXT"
+fi</code></pre>
+
+<p>成本极低（~10 行 shell），S-1 完善后变为冗余信息但不造成伤害。</p>
+
+</body>
+</html>

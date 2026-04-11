@@ -1,0 +1,35 @@
+state: "harness:human-review"
+transitions:
+  - name: approve
+    description: "/approve → done"
+    conditions:
+      - field: "review.command"
+        op: "=="
+        value: "/approve"
+    actions:
+      - type: set_label
+        value: "harness:done"
+
+  - name: reject
+    description: "/reject → implementing"
+    conditions:
+      - field: "review.command"
+        op: "=="
+        value: "/reject"
+    actions:
+      - type: set_label
+        value: "harness:implementing"
+      - type: reopen_failed_children
+
+  - name: replan
+    description: "/replan → planning"
+    conditions:
+      - field: "review.command"
+        op: "=="
+        value: "/replan"
+    actions:
+      - type: set_label
+        value: "harness:planning"
+      - type: dispatch
+        skill: planner
+        model: opus

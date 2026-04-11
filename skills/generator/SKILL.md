@@ -55,6 +55,22 @@ gh issue view $ISSUE --repo $REPO --json number,title,body,labels,comments
 
 如果存在之前 Evaluator 的反馈 comment，也要阅读并据此改进。
 
+### 2.5 Pre-flight Context Check（上下文完整性自检）
+
+在开始 TDD 之前，检查以下上下文是否完整：
+
+| 检查项 | 判断标准 | 缺失时动作 |
+|--------|----------|------------|
+| 技术栈 | 知道用什么框架/语言 | 读 CLAUDE.md 补全 |
+| 相关文件 | 知道要改哪些文件 | 搜索代码库确认 |
+| 代码惯例 | 有 PATTERNS section 或读了现有代码 | 搜索同类文件抄录 pattern |
+| 设计约束 | 前端任务有配色/布局要求 | **STOP** — 在子 issue 评论 "NEEDS_CONTEXT: 缺少设计约束" 并退出 |
+| 验收方式 | 每条标准知道怎么验证 | 补全检查方式后继续 |
+
+**关键规则**：如果 `## 执行上下文` 为空或只有 "参考父 issue" 等间接引用，**禁止继续实现**。在子 issue 上评论 "NEEDS_CONTEXT: 执行上下文不完整" 并退出。
+
+**重试场景**：如果存在 Evaluator 反馈（子 issue 上最新的包含"验收反馈"的 comment），先读反馈 → 再读父 issue harness:meta 的 `last_fail_reason` → 基于反馈写第一条失败测试。
+
 ### 3. 阅读项目
 
 - 阅读 CLAUDE.md 获取技术栈和开发规范
@@ -119,19 +135,10 @@ gh issue close $ISSUE --repo $REPO
 
 **顺序很重要**：先切 label 再 close。close 之后再 edit label 仍然有效，但中间窗口里 orchestration 可能扫到 "CLOSED + implementing" 的不一致状态。
 
-### 8. 检查父 Issue 状态
+### 8. (已移除 — 生命周期统一)
 
-检查所有兄弟子 issue 是否已完成：
-
-```bash
-gh issue list --repo $REPO --search "parent: #$PARENT in:body" --state all --json number,state
-```
-
-如果所有子 issue 都已关闭，切换父 issue：
-
-```bash
-gh issue edit $PARENT --repo $REPO --remove-label harness:implementing --add-label harness:validating
-```
+父 issue 的状态转换（implementing → validating）由 Orchestration 统一管理。
+Generator 只负责关闭自己的子 issue（Step 7），不碰父 issue 的 label。
 
 ## 重要约束
 

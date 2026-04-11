@@ -1,0 +1,11 @@
+state: "harness:plan-review"
+transitions:
+  - name: approve_plan
+    description: "/approve-plan → implementing"
+    conditions:
+      - field: "review.command"
+        op: "=="
+        value: "approve_plan"
+    actions:
+      - type: set_label
+        value: "harness:implementing"

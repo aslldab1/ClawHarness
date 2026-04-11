@@ -1,0 +1,55 @@
+state: "harness:validating"
+transitions:
+  - name: evaluator_pass
+    description: "Evaluator 通过 → human-review"
+    conditions:
+      - field: "meta.evaluator_result"
+        op: "=="
+        value: "pass"
+    actions:
+      - type: set_label
+        value: "harness:human-review"
+
+  - name: evaluator_fail_retry
+    description: "Evaluator 失败，可重试 → implementing"
+    conditions:
+      - field: "meta.evaluator_result"
+        op: "=="
+        value: "fail"
+      - field: "meta.generator_attempts"
+        op: "<"
+        value: 3
+    actions:
+      - type: set_label
+        value: "harness:implementing"
+      - type: reopen_failed_children
+
+  - name: evaluator_fail_replan
+    description: "Evaluator 失败，重试用尽 → 重新规划"
+    conditions:
+      - field: "meta.evaluator_result"
+        op: "=="
+        value: "fail"
+      - field: "meta.generator_attempts"
+        op: ">="
+        value: 3
+      - field: "meta.planner_reattempts"
+        op: "<"
+        value: 1
+    actions:
+      - type: set_label
+        value: "harness:planning"
+      - type: dispatch
+        skill: planner
+        model: opus
+
+  - name: evaluator_pending
+    description: "Evaluator 结果 pending 或 null → 派发 evaluator"
+    conditions:
+      - field: "meta.evaluator_result"
+        op: "in"
+        value: ["pending", null]
+    actions:
+      - type: dispatch
+        skill: evaluator
+        model: sonnet

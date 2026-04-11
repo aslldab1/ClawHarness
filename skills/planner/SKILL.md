@@ -56,8 +56,10 @@ gh issue view $ISSUE --repo $REPO --json number,title,body,labels
 ### 4. 评估规模
 
 判断标准：
-- **小需求**：单一文件修改、简单 bug fix、一轮 TDD 可完成
-- **大需求**：涉及多个模块、需要数据库变更、需要 API 设计
+- **小需求**（精简模板）：单一文件修改、简单 bug fix、一轮 TDD 可完成、无新依赖
+- **大需求**（完整 PRP 模板）：涉及多个模块、需要数据库变更、需要 API 设计、有前端、有新依赖
+
+> **PRP 原则**："A developer unfamiliar with this codebase should be able to implement the feature using ONLY this plan, without searching the codebase or asking questions."
 
 ### 5A. 小需求 — 内联计划
 
@@ -94,31 +96,79 @@ gh issue edit $ISSUE --repo $REPO --remove-label harness:planning --add-label ha
 
 ### 5B. 大需求 — 子 Issue 分解
 
+**核心原则：每个子 issue 必须包含完整的执行上下文。**
+
+执行者（Generator）只会读到子 issue 的 body，不会回溯父 issue 或其他子 issue。因此，所有影响实现方式的信息——技术约束、设计基线、参考资料、风格要求——都必须在子 issue body 中明确写出。不要假设执行者知道父 issue 的全貌。
+
+子 issue body 必须包含四个要素：
+1. **任务描述**：做什么
+2. **执行上下文**：为什么这样做、参考什么基线、遵循什么规范
+3. **约束条件**：不能做什么、必须遵守什么
+4. **验收标准**：怎么判断做对了
+
+> **示例**：如果父 issue 要求参考 Stitch 设计稿开发前端页面，每个涉及页面的子 issue 必须写明：
+> - 对应的 Stitch screen ID（如 `c66680081fd242dda3daa11a4883faa0`）
+> - 设计稿的核心意图（配色方案、布局结构）
+> - "实现时必须参考设计稿，禁止使用框架默认主题"
+>
+> **反例**：子 issue 只写"实现 Dashboard 页面"→ Generator 不知道有设计稿，凭空用 Streamlit 默认暗色主题实现。
+
 为每个子任务创建 GitHub Issue：
 
 ```bash
 gh issue create --repo $REPO --title "Subtask: <描述>" --label harness:new --body '<body>'
 ```
 
-子 issue body 格式：
+**精简模板**（小需求）：
+
+```markdown
+## Harness Metadata
+- parent: #$ISSUE
+- depends_on: []
+- complexity: low
+- has_frontend: false
+
+## 任务描述
+<具体要做什么>
+
+## 验收标准
+- [ ] 标准1 → 验证: `pytest tests/test_x.py::test_name -v`
+- [ ] 标准2 → 验证: `curl -s http://... | jq .status`
+```
+
+**完整 PRP 模板**（大需求）：
 
 ```markdown
 ## Harness Metadata
 - parent: #$ISSUE
 - depends_on: [#91, #92]
-- executor: claude
-- complexity: high | medium | low
-- risk: high | medium | low
+- complexity: high
+- has_frontend: true
+- stitch_screens: [screen_id_1, screen_id_2]
 
-## 任务描述
+## 执行上下文 (CONTEXT)
+- 技术栈: <从 CLAUDE.md 提取>
+- 相关文件:
+  - src/path/file.py:1-50 (现有模块)
+- 设计约束:
+  - <配色方案、布局要求等>
 
-<详细描述>
+## 代码库惯例 (PATTERNS TO MIRROR)
+// SOURCE: src/path/file.py:5-8
+<抄录实际代码片段，让 Generator 模仿>
 
-## 验收标准
+## 任务描述 (ACTION)
+1. <具体步骤>
+2. MIRROR: 上述 PATTERNS 中的代码结构
 
-- [ ] 标准 1
-- [ ] 标准 2
-- [ ] 测试覆盖率 >= 80%
+## 已知陷阱 (GOTCHAS)
+- <从 docs/known-issues.md 中提取相关模块的已知问题>
+- <技术陷阱>
+
+## 验收标准 (VALIDATE)
+- [ ] 标准1 → 验证: `pytest tests/test_x.py -v`
+- [ ] 标准2 → 验证: `curl -s http://... | jq .status`
+- [ ] 标准3 → 验证: 打开 /page → 页面加载无报错
 ```
 
 在父 issue 发布计划摘要：
@@ -141,7 +191,25 @@ gh issue create --repo $REPO --title "Subtask: <描述>" --label harness:new --b
 - [ ] 所有页面可正常访问，无 Python traceback 或 JS 报错
 - [ ] 用户完整操作流程可走通（从入口到最终结果）
 - [ ] 跨模块数据流一致（例：前端展示与后端 API 返回一致）
+
+### 前端附加标准（涉及前端/UI 时必须包含）
+
+如果 issue 涉及前端/UI 工作（body 包含 Stitch/设计稿/UI/页面/前端/dashboard 关键词，或项目存在 pages/、package.json、import streamlit），还需追加：
+
+- [ ] 所有页面视觉质量达标（对比度、布局、排版、交互元素、整体印象均 ≥ 3 分）
+- [ ] 无障碍基线达标（axe-core 无 critical/serious 违规）
+- [ ] <must-test 用户操作流程，根据产品定位具体描述，如"用户可以从 Dashboard 启动评测 → 看到进度 → 查看结果">
+- [ ] （有 Stitch 设计稿时）前端实现与 Stitch 设计稿基本一致（色彩方案、布局结构、信息层级）
 ```
+
+### 5C. Planner 自检（大需求必须执行）
+
+创建每个高复杂度子 issue 前，逐项确认：
+1. CONTEXT section 是否包含所有影响实现方式的信息？
+2. PATTERNS section 是否抄录了代码库中的**实际代码片段**（带 SOURCE 引用）？
+3. GOTCHAS section 是否覆盖了 docs/known-issues.md 中该模块的已知问题？
+4. VALIDATE section 的每条标准是否有明确的 `→ 验证:` 检查方式？
+5. 前端任务是否在 CONTEXT 中写明 Stitch screen ID + 核心设计意图？
 
 ### 6. 决定是否需要人工审批
 
@@ -161,7 +229,7 @@ gh issue create --repo $REPO --title "Subtask: <描述>" --label harness:new --b
 
 - **第一步必须切 label** — 防止重复派发
 - **不要写代码** — 你只做规划
-- **验收标准必须具体可测** — 不要写模糊的标准
+- **验收标准必须具体可测** — 每条标准必须附带 `→ 验证:` 格式的检查方式，不要写模糊标准（如"功能正常"、"页面美观"）
 - **子 issue 之间的依赖必须是 DAG** — 不能有循环依赖
 - **每个子 issue 必须独立可实现** — 不依赖未定义的接口
 - **禁止创建"执行验收"类子 issue** — 验收/E2E 测试/acceptance test 是 harness 内置流程（evaluator skill 自动执行），不是可拆分的工作项。Planner 应该为每个子 issue 写验收标准（定义 what to check），但验收的执行（actually check）由 evaluator 负责

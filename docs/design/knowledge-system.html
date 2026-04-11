@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Knowledge System — ClawHarness v2</title>
+<link rel="stylesheet" href="_shared.css">
+</head>
+<body>
+<script src="_shared.js"></script>
+<script>renderNav('knowledge-system.html');</script>
+
+<h1>Knowledge System</h1>
+<p class="subtitle">跨轮次知识留存 + 结构化摘要 + 已知问题库 + 设计原则守护</p>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">1</span>设计概述</h2>
+
+<p>ClawHarness 每轮 patrol 都是独立的 <code>claude -p</code> 会话，天然面临"知识断裂"问题。Knowledge System 的目标是让每轮执行都能站在前一轮的肩膀上。</p>
+
+<div class="summary">
+  <div class="card orange"><div class="num">O-2</div><div class="label">known-issues.md</div></div>
+  <div class="card green"><div class="num">O-4</div><div class="label">patrol 摘要归档</div></div>
+  <div class="card blue"><div class="num">C-1/C-3</div><div class="label">CLAUDE.md 原则</div></div>
+  <div class="card cyan"><div class="num">C-2</div><div class="label">Skill 修改规范</div></div>
+</div>
+
+<div class="diagram-wrap">
+  <canvas id="knowledgeFlow" width="1000" height="320"></canvas>
+  <div class="diagram-caption">图: Knowledge System 信息流 — 跨轮次知识如何流转</div>
+</div>
+
+<script>
+(function() {
+  const c = document.getElementById('knowledgeFlow');
+  const ctx = c.getContext('2d');
+  C.clear(ctx, c.width, c.height);
+  C.title(ctx, c.width/2, 20, 'Knowledge Flow Across Patrol Rounds');
+
+  // Left: Sources
+  C.box(ctx, 120, 90, 160, 55, C.colors.blue, 'patrol.sh 每轮', ['dispatch-queue.json','Skill 执行日志']);
+  C.box(ctx, 120, 190, 160, 55, C.colors.orange, '问题发现', ['Evaluator 失败原因','Skill 执行异常','人工反馈']);
+
+  // Middle: Processing
+  C.box(ctx, 380, 90, 180, 55, C.colors.green, 'progress.log', ['append-only 追加','结构化 YAML 格式','每轮自动生成']);
+  C.box(ctx, 380, 190, 180, 55, C.colors.red, 'known-issues.md', ['人工维护 + 自动引用','模块-问题-缓解 结构','Skill 决策输入']);
+
+  // Right: Consumers
+  C.box(ctx, 680, 70, 180, 45, C.colors.purple, 'Orchestration', ['读 progress.log','上一轮状态']);
+  C.box(ctx, 680, 140, 180, 45, C.colors.cyan, 'Planner SKILL', ['读 known-issues.md','GOTCHAS section']);
+  C.box(ctx, 680, 210, 180, 45, C.colors.blue, 'Generator SKILL', ['读 known-issues.md','Pre-flight 参考']);
+  C.box(ctx, 680, 280, 180, 45, C.colors.green, 'CLAUDE.md', ['设计原则','代码约束']);
+
+  // Arrows: Sources → Processing
+  C.arrow(ctx, 200, 90, 290, 90, C.colors.green);
+  C.arrow(ctx, 200, 190, 290, 190, C.colors.red);
+
+  // Arrows: Processing → Consumers
+  C.arrow(ctx, 470, 90, 590, 80, C.colors.purple);
+  C.arrow(ctx, 470, 190, 590, 155, C.colors.cyan);
+  C.arrow(ctx, 470, 200, 590, 220, C.colors.blue);
+  C.arrow(ctx, 470, 210, 590, 285, C.colors.green);
+
+  // Archive
+  C.box(ctx, 380, 280, 180, 40, C.colors.muted, 'archive/', ['summary-$TS.json','queue-$TS.json']);
+  C.arrow(ctx, 380, 118, 380, 260, C.colors.muted, true);
+  C.label(ctx, 350, 240, '归档', C.colors.muted, '9px');
+})();
+</script>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">2</span>Patrol 摘要归档 (O-4)</h2>
+
+<p>每轮 patrol 结束时，生成结构化摘要并 append 到 <code>progress.log</code>。灵感来自 Ralph 项目的 progress.txt 模式。</p>
+
+<h3>2.1 progress.log 格式</h3>
+
+<pre><code># progress.log — append-only, 每轮 patrol 追加一条
+
+--- round: 1712870400
+timestamp: 2026-04-11T20:00:00Z
+duration_seconds: 180
+dispatched:
+  - skill: planner
+    issue: 42
+    result: success
+  - skill: generator
+    issue: 43
+    child_issue: 91
+    result: success
+  - skill: evaluator
+    issue: 42
+    result: fail
+    fail_reason: "Layer A: pytest 覆盖率 72% < 80%"
+issues_processed: 3
+issues_resolved: 1
+issues_blocked: 0
+notes: "evaluator 对 #42 检测到测试覆盖不足，已触发 generator 重试"
+---</code></pre>
+
+<h3>2.2 归档结构</h3>
+
+<pre><code>$WORK_DIR/
+├── progress.log                    # append-only 摘要
+├── logs/
+│   ├── orchestration-$TS.log       # 完整 Orchestration 日志
+│   ├── planner-42-$TS.log
+│   ├── generator-91-$TS.log
+│   └── evaluator-42-$TS.log
+└── archive/
+    ├── queue-$TS.json              # 每轮 dispatch-queue 归档
+    └── summary-$TS.json            # 结构化摘要 JSON（可选）</code></pre>
+
+<h3>2.3 生成时机</h3>
+
+<p>patrol.sh 在 Phase 2 dispatch 完成后、退出前：</p>
+
+<pre><code># patrol.sh 末尾 — 生成摘要
+python3 "$HARNESS_DIR/engine/summarize.py" \
+  --queue "$WORK_DIR/archive/queue-$TS.json" \
+  --logs-dir "$WORK_DIR/logs" \
+  --timestamp "$TS" \
+  >> "$WORK_DIR/progress.log"
+
+echo "[patrol] Round $TS complete ($(date -u +%Y-%m-%dT%H:%M:%SZ))"</code></pre>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">3</span>已知问题知识库 (O-2)</h2>
+
+<p><code>docs/known-issues.md</code> 是人工维护的结构化知识库，记录已知的问题、缓解措施和注意事项。</p>
+
+<h3>3.1 文件结构</h3>
+
+<pre><code># Known Issues
+
+## 模块: patrol.sh
+
+### ISS-007: tee 进程残留卡死 patrol
+- **状态**: 已修复 (P7)
+- **描述**: `| tee` 在 claude -p 退出后未及时收到 EOF，残留进程卡死 patrol
+- **缓解**: 替换为直接 file redirect (`> $LOG 2>&1`)
+
+## 模块: evaluator
+
+### ISS-008: HTTP 200 不代表页面可用
+- **状态**: 已缓解
+- **描述**: Streamlit/Next/Vite 即使 Python import 失败也返回 200
+- **缓解**: frontend_smoke.py 使用真实浏览器验证，不只看 HTTP status code
+
+## 模块: generator
+
+### ISS-006: Planner 创建违禁 issue → Generator 错误执行
+- **状态**: 待修复 (S-2)
+- **描述**: Planner 创建"验收"类子 issue → Orchestration 按 label 路由 → Generator 执行了不应执行的任务
+- **缓解**: contract_validator.py 在 dispatch 前校验 title/body</code></pre>
+
+<h3>3.2 使用方式</h3>
+
+<table>
+  <tr><th>消费者</th><th>读取时机</th><th>用途</th></tr>
+  <tr><td>Planner SKILL</td><td>创建子 issue 前</td><td>GOTCHAS section 引用相关模块的 known issues</td></tr>
+  <tr><td>Generator SKILL</td><td>Pre-flight 阶段</td><td>了解目标模块的已知陷阱，避免踩坑</td></tr>
+  <tr><td>人工开发者</td><td>修改 Harness 代码时</td><td>CLAUDE.md 引用此文件，IDE 可快速定位</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">4</span>CLAUDE.md 原则更新</h2>
+
+<h3>4.1 引用 known-issues.md (C-1)</h3>
+
+<pre><code># CLAUDE.md 新增
+## 已知问题
+
+修改代码前先查阅 [docs/known-issues.md](docs/known-issues.md)，
+了解目标模块的已知问题和缓解措施。每次修复后更新该文件。</code></pre>
+
+<h3>4.2 确定性优先原则 (C-3)</h3>
+
+<pre><code># CLAUDE.md 新增
+## 设计原则
+
+### 确定性优先
+能用确定性代码（Python/Shell/exit code）实现的逻辑，不要用 LLM 判断。
+LLM 只用于真正需要判断力的场景（代码实现、质量评审、自然语言理解）。
+每新增一个 LLM 判断步骤，必须同时考虑：该步骤失败时的确定性 fallback 是什么？
+
+### 幂等性
+相同状态 + 相同输入 = 相同决策。Skill 不依赖隐含状态。
+
+### 规则不硬编码
+所有验收逻辑通过 YAML 规则文件定义，不在代码中写死。</code></pre>
+
+<h3>4.3 Skill 修改规范 (C-2)</h3>
+
+<div class="callout callout-principle">
+  <h4>Skill 修改流程</h4>
+  <p>修改任何 Skill 文件（skills/*/SKILL.md）时，必须遵循以下流程，确保不引入回归。</p>
+</div>
+
+<pre><code># CLAUDE.md 新增
+## Skill 修改规范
+
+1. **影响评估**: 修改前确认该 Skill 的下游消费者（谁读它的输出？谁依赖它的 label 变更？）
+2. **最小变更**: 只改必要部分，不重构无关逻辑
+3. **向后兼容**: 新增字段可选，不删除现有字段
+4. **测试验证**: 修改 engine/ 代码后运行 `python3 -m pytest tests/ -v`
+5. **文档同步**: 更新 docs/known-issues.md 中相关条目
+6. **update-docs**: 每次代码变更后执行 `/everything-claude-code:update-docs`</code></pre>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">5</span>跨轮次上下文注入</h2>
+
+<h3>5.1 父 issue 上下文注入 (S-5)</h3>
+
+<p>patrol.sh dispatch Generator 时自动注入父 issue 摘要（PRP 自包含的安全网）：</p>
+
+<pre><code># patrol.sh Phase 2 generator 分支
+PARENT=$(gh issue view $CHILD --repo $REPO --json body \
+  --jq '.body' | grep -oP 'parent: #\K\d+')
+
+if [[ -n "$PARENT" ]]; then
+  PARENT_CONTEXT=$(gh issue view $PARENT --repo $REPO --json title,body \
+    --jq '"## 父 issue 上下文\n标题: " + .title + "\n" + .body' \
+    | head -100)  # 限制长度
+  GENERATOR_PROMPT="$GENERATOR_PROMPT
+
+$PARENT_CONTEXT"
+fi</code></pre>
+
+<p>成本极低（~10 行 shell），S-1 完善后变为冗余但不造成伤害。</p>
+
+<h3>5.2 Evaluator 反馈注入</h3>
+
+<p>重试场景下，Generator 应先读取 Evaluator 的反馈再开始修复：</p>
+
+<div class="diagram-wrap">
+  <canvas id="retryFlow" width="900" height="200"></canvas>
+  <div class="diagram-caption">图: 重试场景下的上下文注入链</div>
+</div>
+
+<script>
+(function() {
+  const c = document.getElementById('retryFlow');
+  const ctx = c.getContext('2d');
+  C.clear(ctx, c.width, c.height);
+
+  C.box(ctx, 100, 100, 160, 50, C.colors.red, 'Evaluator FAIL', ['发布验收反馈','更新 harness:meta']);
+  C.box(ctx, 310, 100, 160, 50, C.colors.orange, 'Orchestration', ['reopen 子 issue','切 implementing']);
+  C.box(ctx, 520, 100, 170, 50, C.colors.blue, 'Generator (retry)', ['读子 issue comment','读 last_fail_reason']);
+  C.box(ctx, 740, 100, 140, 50, C.colors.green, 'TDD Fix', ['先写失败测试','再修复代码']);
+
+  C.arrow(ctx, 180, 100, 230, 100, C.colors.muted);
+  C.arrow(ctx, 390, 100, 435, 100, C.colors.muted);
+  C.arrow(ctx, 605, 100, 670, 100, C.colors.muted);
+})();
+</script>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">6</span>知识系统维护流程</h2>
+
+<table>
+  <tr><th>事件</th><th>谁负责</th><th>动作</th></tr>
+  <tr><td>每轮 patrol 结束</td><td>patrol.sh 自动</td><td>append 摘要到 progress.log + 归档 queue</td></tr>
+  <tr><td>发现新 bug/坑</td><td>人工 / Evaluator 反馈</td><td>添加条目到 docs/known-issues.md</td></tr>
+  <tr><td>修复已知问题</td><td>开发者</td><td>更新 known-issues.md 状态为"已修复"</td></tr>
+  <tr><td>修改 Skill</td><td>开发者</td><td>按 C-2 规范：影响评估 → 最小变更 → 测试 → 文档</td></tr>
+  <tr><td>修改 engine/ 代码</td><td>开发者</td><td>运行测试 + 执行 update-docs</td></tr>
+  <tr><td>新增设计原则</td><td>人工审核</td><td>更新 CLAUDE.md + 同步 docs/design/</td></tr>
+</table>
+
+</body>
+</html>

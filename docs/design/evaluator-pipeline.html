@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Evaluator Pipeline — ClawHarness v2</title>
+<link rel="stylesheet" href="_shared.css">
+</head>
+<body>
+<script src="_shared.js"></script>
+<script>renderNav('evaluator-pipeline.html');</script>
+
+<h1>Evaluator Pipeline</h1>
+<p class="subtitle">三层验收 + T1-T4 前端验收 + 确定性增强 + 结构化报告</p>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">1</span>设计概述</h2>
+
+<p>Evaluator 是 Generator 产出的质量闸门。设计目标：</p>
+<ul>
+  <li><strong>多层验收</strong>：Layer A（项目级 YAML 规则）→ Layer B（子 issue 验收标准）→ Layer C（整体验收标准）→ 前端 T1-T4</li>
+  <li><strong>确定性优先</strong>（E-1）：尽量用 exit code / 正则匹配 / axe-core 定量检测取代 LLM 主观判断</li>
+  <li><strong>可配置超时</strong>（E-2）：rule_executor.py 的 timeout 从硬编码改为环境变量配置</li>
+  <li><strong>验收标准可验证化</strong>（E-3）：每条标准附带检查方式，Evaluator 按方式执行</li>
+</ul>
+
+<div class="callout callout-decision">
+  <h4>D-4: Evaluator 在父 issue 上执行</h4>
+  <p>不创建独立的 evaluator 子 issue。Evaluator 直接在父 issue 上读取所有子 issue 的验收标准，执行 Layer A/B/C + 前端验收，报告写回父 issue。</p>
+</div>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">2</span>验收流水线</h2>
+
+<div class="diagram-wrap">
+  <canvas id="evalPipeline" width="1100" height="380"></canvas>
+  <div class="diagram-caption">图: Evaluator 三层验收 + 前端 T1-T4 流水线</div>
+</div>
+
+<script>
+(function() {
+  const c = document.getElementById('evalPipeline');
+  const ctx = c.getContext('2d');
+  C.clear(ctx, c.width, c.height);
+  C.title(ctx, c.width/2, 25, 'Evaluator Validation Pipeline');
+
+  // Row 1: Main layers
+  C.box(ctx, 100, 90, 150, 60, C.colors.red, 'Step 1', ['标记开始','防重复执行']);
+  C.box(ctx, 280, 90, 150, 60, C.colors.blue, 'Step 2', ['获取 Diff','branch fallback']);
+  C.box(ctx, 460, 90, 150, 60, C.colors.green, 'Layer A', ['项目级 YAML 规则','command/grep/llm']);
+  C.box(ctx, 640, 90, 150, 60, C.colors.cyan, 'Layer B', ['子 issue 验收','逐项 PASS/FAIL']);
+  C.box(ctx, 820, 90, 150, 60, C.colors.purple, 'Layer C', ['整体验收标准','(条件触发)']);
+
+  C.arrow(ctx, 175, 90, 205, 90, C.colors.muted);
+  C.arrow(ctx, 355, 90, 385, 90, C.colors.muted);
+  C.arrow(ctx, 535, 90, 565, 90, C.colors.muted);
+  C.arrow(ctx, 715, 90, 745, 90, C.colors.muted);
+
+  // Row 2: Frontend tiers
+  C.box(ctx, 180, 210, 140, 55, C.colors.orange, '5a: Smoke', ['frontend_smoke.py','crash 检测']);
+  C.box(ctx, 370, 210, 120, 55, C.colors.green, 'T1', ['axe-core','无障碍审计']);
+  C.box(ctx, 530, 210, 120, 55, C.colors.purple, 'T2', ['截图 + LLM','视觉质量']);
+  C.box(ctx, 690, 210, 120, 55, C.colors.blue, 'T3', ['Stitch 对比','设计还原度']);
+  C.box(ctx, 850, 210, 120, 55, C.colors.cyan, 'T4', ['Playwright','功能可用性']);
+
+  C.arrow(ctx, 250, 210, 310, 210, C.colors.muted);
+  C.arrow(ctx, 430, 210, 470, 210, C.colors.muted);
+  C.arrow(ctx, 590, 210, 630, 210, C.colors.muted);
+  C.arrow(ctx, 750, 210, 790, 210, C.colors.muted);
+
+  // Connect row 1 to row 2
+  C.arrow(ctx, 820, 120, 250, 183, C.colors.orange, true);
+  C.label(ctx, 500, 165, '如果 diff 包含前端文件', C.colors.orange, '9px');
+
+  // Row 3: Output
+  C.box(ctx, 400, 320, 180, 50, C.colors.green, 'Step 6: 验收报告', ['发布到父 issue','结构化 Markdown']);
+  C.box(ctx, 640, 320, 160, 50, C.colors.blue, 'Step 7: Meta', ['harness:meta comment','evaluator_result']);
+  C.box(ctx, 870, 320, 160, 50, C.colors.red, 'Step 8: Label', ['PASS → human-review','FAIL → implementing']);
+
+  C.arrow(ctx, 490, 320, 560, 320, C.colors.muted);
+  C.arrow(ctx, 720, 320, 790, 320, C.colors.muted);
+
+  // T1-T4 → Report
+  C.arrow(ctx, 550, 238, 400, 295, C.colors.muted);
+})();
+</script>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">3</span>Layer A — 项目级 YAML 规则</h2>
+
+<p>使用 <code>engine/validator.py</code> + <code>engine/rule_executor.py</code> 执行所有 YAML 规则。</p>
+
+<h3>3.1 三种规则类型</h3>
+<table>
+  <tr><th>类型</th><th>执行方式</th><th>判定逻辑</th><th>典型用途</th></tr>
+  <tr><td><code>command</code></td><td><code>subprocess.run(shell=True)</code></td><td>exit code == 0 为 PASS；可选 <code>pass_pattern</code> 正则二次匹配</td><td>pytest、ruff、coverage</td></tr>
+  <tr><td><code>grep</code></td><td><code>grep -rn -E</code></td><td>匹配到 = FAIL（检测禁止模式）</td><td>console.log、硬编码密钥</td></tr>
+  <tr><td><code>llm</code></td><td><code>claude -p</code></td><td>响应以 "PASS" 开头为通过</td><td>代码质量评审、架构一致性</td></tr>
+</table>
+
+<h3>3.2 三种严重性</h3>
+<table>
+  <tr><th>严重性</th><th>FAIL 时行为</th></tr>
+  <tr><td><span class="badge badge-critical">required</span></td><td>整体验收 FAIL，必须修复</td></tr>
+  <tr><td><span class="badge badge-high">recommended</span></td><td>报告标记 WARN，不阻塞</td></tr>
+  <tr><td><span class="badge badge-medium">info</span></td><td>仅展示，不影响结论</td></tr>
+</table>
+
+<h3>3.3 确定性增强 (E-1)</h3>
+
+<div class="callout callout-principle">
+  <h4>原则：能用 exit code 判断的，不用 LLM</h4>
+  <p>每新增一条 LLM 规则前，必须先问："这个检查能否用 command/grep 规则实现？" 只有需要语义理解的场景才使用 llm 类型。</p>
+</div>
+
+<p>升级方向：将现有 LLM 规则逐步迁移为确定性规则。</p>
+<table>
+  <tr><th>原 LLM 规则</th><th>确定性替代</th><th>类型</th></tr>
+  <tr><td>检查是否有 console.error</td><td><code>grep -rn "console\.error\|console\.log" src/</code></td><td>grep</td></tr>
+  <tr><td>检查死链接</td><td><code>linkchecker --check-extern http://localhost:PORT</code></td><td>command</td></tr>
+  <tr><td>检查 import 错误</td><td><code>python3 -c "import module"</code> exit code</td><td>command</td></tr>
+  <tr><td>检查 HTML 有效性</td><td><code>html-validate src/**/*.html</code></td><td>command</td></tr>
+</table>
+
+<h3>3.4 超时可配置 (E-2)</h3>
+
+<pre><code># engine/rule_executor.py 升级
+import os
+
+_TIMEOUT_SECONDS = int(os.environ.get("HARNESS_RULE_TIMEOUT", "300"))
+
+# 使用方式
+HARNESS_RULE_TIMEOUT=600 python3 -c "from engine.validator import validate; ..."</code></pre>
+
+<p>环境变量 <code>HARNESS_RULE_TIMEOUT</code> 默认 300 秒，可按需调大。长时间规则（如大型项目 pytest）不再因硬编码超时而误判 FAIL。</p>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">4</span>Layer B — 子 issue 验收标准</h2>
+
+<p>对每个子 issue 的 <code>## 验收标准</code> section 逐项验证。</p>
+
+<h3>4.1 验收标准格式 (S-4, E-3)</h3>
+
+<pre><code>- [ ] &lt;标准描述&gt; → 验证: &lt;具体检查方式&gt;</code></pre>
+
+<h3>4.2 验证方式分类与执行优先级</h3>
+<table>
+  <tr><th>类型</th><th>示例</th><th>Evaluator 执行方式</th></tr>
+  <tr><td>命令验证</td><td><code>→ 验证: pytest tests/test_api.py -v</code></td><td>执行命令，exit code 判断</td></tr>
+  <tr><td>API 验证</td><td><code>→ 验证: curl -s http://localhost:8000/api | jq .status</code></td><td>执行命令，检查输出</td></tr>
+  <tr><td>UI 验证</td><td><code>→ 验证: 打开 /dashboard → 确认卡片数量为 3</code></td><td>Playwright 操作 + 截图</td></tr>
+  <tr><td>截图对比</td><td><code>→ 验证: 截图对比 Stitch screen c666...</code></td><td>Playwright 截图 + LLM 对比</td></tr>
+</table>
+
+<p>执行优先级：命令/API（确定性）→ UI 操作 → LLM 判断（无 <code>→ 验证:</code> suffix 时 fallback）。</p>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">5</span>Layer C — 整体验收标准</h2>
+
+<p>读取父 issue 上 Planner 发布的 <code>## 整体验收标准</code> comment，覆盖单个子 issue 无法验证的集成级关注点：</p>
+<ul>
+  <li>跨模块一致性（如统一的错误处理模式）</li>
+  <li>E2E 用户流程（如完整的"创建→编辑→删除"操作链）</li>
+  <li>整体设计风格（如配色/布局与设计稿一致）</li>
+</ul>
+
+<p><strong>条件触发</strong>：父 issue 没有 <code>## 整体验收标准</code> section 时跳过 Layer C（向后兼容小需求和早期 issue）。</p>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">6</span>前端验收 T1-T4</h2>
+
+<div class="diagram-wrap">
+  <canvas id="frontendTiers" width="1000" height="300"></canvas>
+  <div class="diagram-caption">图: 前端验收四层体系 — 代码校验层（确定性）+ LLM 校验层（需判断力）</div>
+</div>
+
+<script>
+(function() {
+  const c = document.getElementById('frontendTiers');
+  const ctx = c.getContext('2d');
+  C.clear(ctx, c.width, c.height);
+  C.title(ctx, c.width/2, 20, 'Frontend Validation Tiers');
+
+  // Layer labels
+  ctx.fillStyle = C.colors.green;
+  ctx.font = 'bold 11px -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('代码校验层 (确定性)', 250, 55);
+  ctx.fillStyle = C.colors.purple;
+  ctx.fillText('LLM 校验层 (需判断力)', 700, 55);
+
+  // Divider line
+  ctx.strokeStyle = C.colors.muted;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4,4]);
+  ctx.beginPath(); ctx.moveTo(460, 50); ctx.lineTo(460, 270); ctx.stroke();
+  ctx.setLineDash([]);
+
+  // 5a: Smoke
+  C.box(ctx, 130, 120, 170, 70, C.colors.orange, '5a: frontend_smoke.py', ['HTTP probe + 浏览器验证','crash 检测 (非 200 ≠ 通过)','PID 记录保持服务']);
+
+  // T1
+  C.box(ctx, 350, 120, 170, 70, C.colors.green, 'T1: axe_audit.py', ['axe-core 无障碍审计','critical/serious > 0 → FAIL','量化对比度数值']);
+
+  // T2
+  C.box(ctx, 560, 120, 170, 70, C.colors.purple, 'T2: 视觉质量', ['Playwright 截图','5 维度 1-5 评分','任意维度 ≤ 2 → FAIL']);
+
+  // T3
+  C.box(ctx, 770, 120, 170, 70, C.colors.blue, 'T3: 设计还原度', ['Stitch MCP 获取设计稿','4 维度 PASS/FAIL','有 stitch_screens 才触发']);
+
+  // T4
+  C.box(ctx, 660, 240, 170, 55, C.colors.cyan, 'T4: 功能可用性', ['Playwright 执行操作','数据流完整性检查','核心流程无效果 → FAIL']);
+
+  // Arrows
+  C.arrow(ctx, 215, 120, 265, 120, C.colors.muted);
+  C.arrow(ctx, 435, 120, 475, 120, C.colors.muted);
+  C.arrow(ctx, 645, 120, 685, 120, C.colors.muted);
+  C.arrow(ctx, 770, 155, 745, 213, C.colors.muted);
+
+  // T1 → T2 data flow
+  ctx.strokeStyle = C.colors.green;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([3,3]);
+  ctx.beginPath(); ctx.moveTo(435, 140); ctx.lineTo(475, 140); ctx.stroke();
+  ctx.setLineDash([]);
+  C.label(ctx, 455, 170, 'T1 数据输入 T2', C.colors.green, '8px');
+})();
+</script>
+
+<h3>6.1 冒烟测试 (5a)</h3>
+
+<p><code>scripts/frontend_smoke.py</code> 执行 crash 检测：</p>
+<ul>
+  <li><strong>禁止只看 HTTP 200</strong>：Streamlit/Next/Vite 即使 Python import 失败也返回 200，必须用真实浏览器验证</li>
+  <li>通过：服务保持运行，PID 写入 <code>$WORK_DIR/services/issue-$ISSUE.pid</code></li>
+  <li>失败：Layer A FAIL，整体 FAIL</li>
+  <li>非前端改动：跳过后续 T1-T4</li>
+</ul>
+
+<h3>6.2 T1: 无障碍审计（确定性）</h3>
+
+<p>运行 <code>scripts/axe_audit.py</code> 对每个页面执行 axe-core 审计。</p>
+<table>
+  <tr><th>违规级别</th><th>处理</th></tr>
+  <tr><td>critical / serious > 0</td><td><span class="badge badge-critical">T1 FAIL</span></td></tr>
+  <tr><td>moderate</td><td>记录到报告，不阻塞</td></tr>
+  <tr><td>minor</td><td>记录到报告，不阻塞</td></tr>
+</table>
+
+<p><strong>关键</strong>：T1 的量化数据（对比度数值）是 T2 评分的事实锚点——T2 的"对比度与可读性"维度必须参考 T1 数据，不依赖纯视觉判断。</p>
+
+<h3>6.3 T2: 视觉质量（LLM）</h3>
+
+<p>Playwright 截图 → 多模态 LLM 5 维度评分（1-5）：</p>
+<table>
+  <tr><th>维度</th><th>5 分标准</th><th>1 分标准</th></tr>
+  <tr><td>对比度与可读性</td><td>所有文字清晰可读</td><td>大面积文字不可读</td></tr>
+  <tr><td>布局与空间</td><td>元素排列有序，间距合理</td><td>布局混乱，元素堆叠无序</td></tr>
+  <tr><td>排版</td><td>字体层级清晰</td><td>全部相同字号，无层级</td></tr>
+  <tr><td>交互元素</td><td>按钮/链接样式明确</td><td>无法分辨可交互元素</td></tr>
+  <tr><td>整体印象</td><td>像精心设计的产品</td><td>像未经设计的测试页面</td></tr>
+</table>
+
+<div class="callout callout-warning">
+  <h4>锚定规则</h4>
+  <p>如果 T1 报告显示某元素对比度低于 WCAG AA 标准（4.5:1 normal text, 3:1 large text），T2 的"对比度与可读性"维度最高给 2 分。确定性数据约束 LLM 判断。</p>
+</div>
+
+<p><strong>判定</strong>：任意页面任意维度 &le; 2 → T2 FAIL。</p>
+
+<h3>6.4 T3: 设计还原度（LLM + Stitch MCP）</h3>
+
+<p><strong>条件触发</strong>：Harness Metadata 中有 <code>stitch_screens</code> 字段才执行。</p>
+
+<table>
+  <tr><th>维度</th><th>PASS 标准</th><th>FAIL 标准</th></tr>
+  <tr><td>色彩方案</td><td>与设计稿同色系，明暗方向一致</td><td>色彩方向反转</td></tr>
+  <tr><td>布局结构</td><td>主区域划分一致</td><td>主要布局结构丢失</td></tr>
+  <tr><td>信息层级</td><td>视觉权重对应</td><td>设计稿突出元素缺失</td></tr>
+  <tr><td>交互入口</td><td>可点击元素都存在</td><td>关键交互入口缺失</td></tr>
+</table>
+
+<p><strong>允许的差异</strong>：框架原生组件替代设计稿自定义组件（如 Streamlit <code>st.dataframe</code> 替代设计稿表格），只要功能等价。</p>
+
+<h3>6.5 T4: 功能可用性（LLM + Playwright）</h3>
+
+<p>从整体验收标准提取 must-test 流程，用 Playwright MCP 执行操作序列：</p>
+<ol>
+  <li>navigate → snapshot → click/fill → wait → snapshot/screenshot</li>
+  <li>检查：操作是否有实际效果、数据流是否完整、错误状态是否有提示、响应是否符合预期</li>
+</ol>
+
+<p><strong>判定</strong>：核心流程中任一步骤无实际效果或报错 → T4 FAIL。</p>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">7</span>验收报告格式</h2>
+
+<pre><code>## 验收报告
+
+**总体结果: PASS / FAIL**
+
+### Layer A — 项目级规则
+| 规则 | 严重性 | 结果 | 说明 |
+
+### Layer B — 任务级验收
+| 子 Issue | 标准 | 结果 | 理由 |
+
+### Layer C — 整体验收（条件展示）
+| 标准 | 结果 | 理由 |
+
+### 前端质量（仅前端变更时展示）
+#### T1: 无障碍审计
+#### T2: 视觉质量（5 维度评分表）
+#### T3: 设计还原度（有设计稿时展示）
+#### T4: 功能可用性</code></pre>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">8</span>验收结果处理</h2>
+
+<div class="diagram-wrap">
+  <canvas id="evalOutcome" width="900" height="280"></canvas>
+  <div class="diagram-caption">图: 验收结果处理 — Label 切换由 Evaluator Step 8 执行（v2 升级后由 Orchestration 统一）</div>
+</div>
+
+<script>
+(function() {
+  const c = document.getElementById('evalOutcome');
+  const ctx = c.getContext('2d');
+  C.clear(ctx, c.width, c.height);
+
+  C.box(ctx, 120, 100, 160, 50, C.colors.green, 'PASS', ['验收通过']);
+  C.box(ctx, 120, 200, 160, 50, C.colors.red, 'FAIL', ['验收失败']);
+
+  C.box(ctx, 380, 60, 200, 45, C.colors.blue, 'Push + Draft PR', ['推分支 + 创建 Draft PR']);
+  C.box(ctx, 380, 130, 200, 45, C.colors.orange, 'Retry Generator', ['attempts < 3']);
+  C.box(ctx, 380, 200, 200, 45, C.colors.purple, 'Retry Planner', ['attempts >= 3, reattempts < 1']);
+  C.box(ctx, 380, 270, 200, 45, C.colors.red, 'Block', ['reattempts >= 1']);
+
+  C.box(ctx, 680, 60, 170, 45, C.colors.blue, 'human-review', ['等待人工审核']);
+  C.box(ctx, 680, 130, 170, 45, C.colors.orange, 'implementing', ['重开失败子 issue']);
+  C.box(ctx, 680, 200, 170, 45, C.colors.purple, 'planning', ['重新规划']);
+  C.box(ctx, 680, 270, 170, 45, C.colors.red, 'blocked', ['needs-attention','@mention owner']);
+
+  C.arrow(ctx, 200, 80, 280, 60, C.colors.green);
+  C.arrow(ctx, 200, 200, 280, 130, C.colors.orange);
+  C.arrow(ctx, 200, 210, 280, 200, C.colors.purple);
+  C.arrow(ctx, 200, 220, 280, 270, C.colors.red);
+
+  C.arrow(ctx, 480, 60, 595, 60, C.colors.blue);
+  C.arrow(ctx, 480, 130, 595, 130, C.colors.orange);
+  C.arrow(ctx, 480, 200, 595, 200, C.colors.purple);
+  C.arrow(ctx, 480, 270, 595, 270, C.colors.red);
+})();
+</script>
+
+<table>
+  <tr><th>条件</th><th>动作</th><th>Label 切换</th></tr>
+  <tr><td>验收通过</td><td>push 分支 + 创建 Draft PR + 前端服务保持运行</td><td><code>validating → human-review</code></td></tr>
+  <tr><td>FAIL, generator_attempts &lt; 3</td><td>重开失败子 issue + 发布失败反馈</td><td><code>validating → implementing</code></td></tr>
+  <tr><td>FAIL, generator_attempts &ge; 3</td><td>重新规划</td><td><code>validating → planning</code></td></tr>
+  <tr><td>FAIL, planner_reattempts &ge; 1</td><td>添加 needs-attention + @mention owner</td><td><code>→ blocked</code></td></tr>
+</table>
+
+<div class="callout callout-warning">
+  <h4>严禁 Merge</h4>
+  <p>Evaluator <strong>绝对禁止</strong>执行 <code>gh pr merge</code>、<code>git merge</code>、<code>--auto</code> 等任何 merge 动作。也禁止删除 worktree、分支或 kill 前端服务。这些操作只能在人工审核通过后由 Orchestration 统一执行。</p>
+</div>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">9</span>Evaluator 反馈规范 (G-1)</h2>
+
+<p>Generator 重试时需要读取的反馈位置：</p>
+<table>
+  <tr><th>信息源</th><th>位置</th><th>内容</th></tr>
+  <tr><td>详细反馈</td><td>子 issue 上最新的包含"验收反馈"的 comment</td><td>哪些标准没通过、为什么、建议修复方向</td></tr>
+  <tr><td>摘要原因</td><td>父 issue harness:meta 的 <code>last_fail_reason</code></td><td>一句话失败原因</td></tr>
+</table>
+
+<p>重试场景下 Generator 读取顺序：子 issue 最新"验收反馈" comment → 父 issue meta 的 last_fail_reason → 基于反馈写第一条失败测试。</p>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">10</span>集成测试计划 (A-4)</h2>
+
+<p>在 CI 中对 Evaluator T1-T4 pipeline 做集成测试，确保每层验收的可靠性。</p>
+
+<table>
+  <tr><th>测试场景</th><th>测试目标</th><th>验证方式</th></tr>
+  <tr><td>Layer A: 全部 PASS</td><td>YAML 规则全通过时报告正确</td><td>mock rules → validate() → assert passed</td></tr>
+  <tr><td>Layer A: required FAIL</td><td>required 规则失败时整体 FAIL</td><td>mock failing rule → assert not passed</td></tr>
+  <tr><td>Layer A: timeout</td><td>超时处理正确</td><td>设置短 timeout → assert timeout message</td></tr>
+  <tr><td>Layer B: 无验收标准</td><td>缺少 section 时的行为</td><td>空 body → assert warning</td></tr>
+  <tr><td>T1: axe-core FAIL</td><td>无障碍违规检测</td><td>已知违规页面 → assert T1 FAIL</td></tr>
+  <tr><td>T2: 锚定规则</td><td>T1 数据约束 T2 评分</td><td>低对比度 → assert T2 对比度 &le; 2</td></tr>
+  <tr><td>T3: 无设计稿</td><td>跳过逻辑正确</td><td>无 stitch_screens → assert T3 skipped</td></tr>
+  <tr><td>Branch fallback</td><td>主分支无 diff 时的回退</td><td>空分支 → assert fallback branch used</td></tr>
+</table>
+
+</body>
+</html>

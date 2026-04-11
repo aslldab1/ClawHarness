@@ -1,0 +1,60 @@
+# Known Issues
+
+> 修改代码前先查阅此文件，了解目标模块的已知问题和缓解措施。每次修复后更新此文件。
+
+## 模块: Orchestration
+
+### ISS-001: Orchestration 跳过 Evaluator 直接到 done
+- **状态**: 已修复
+- **症状**: validating 状态下未派发 evaluator，直接跳到 done
+- **根因**: Generator 在父 issue 上发布了 "验收报告" 格式 comment，Orchestration LLM 误判为 Evaluator 的验收报告
+- **修复**: Orchestration SKILL.md 明确 validating 必须派发 evaluator；只认 harness:meta comment 中的 evaluator_result
+- **教训**: LLM 判断不可靠，需要结构化标识（harness:meta）而非内容匹配
+
+### ISS-002: 残留 PR MERGED 状态误导状态修复
+- **状态**: 已修复
+- **症状**: replan 后 Orchestration 看到旧 MERGED PR 误判为流程完成
+- **根因**: replan 后未清理旧 PR，Orchestration 将旧 MERGED 状态作为"完成"证据
+- **修复**: harness:meta 记录当前轮次 PR number，只认可该 PR
+- **教训**: 跨轮次状态必须有明确的版本标识
+
+## 模块: patrol.sh
+
+### ISS-003: API ECONNRESET 导致连续空跑
+- **状态**: 待修复 (O-3)
+- **症状**: 连续 9 轮 orchestration 因 ECONNRESET 失败，无 dispatch-queue.json 产出
+- **根因**: 网络/代理不稳定，claude -p API 调用连接被 reset
+- **修复**: patrol.sh 对 claude -p 调用加 retry（失败后等 30s 重试 1 次）
+- **教训**: 外部 API 调用必须有重试机制
+
+### ISS-007: tee 进程残留卡死 patrol
+- **状态**: 已修复 (P7)
+- **症状**: patrol.sh 进程在 claude -p 退出后挂起
+- **根因**: `| tee` 在 claude -p 退出后未及时收到 EOF，残留进程卡死
+- **修复**: 替换为直接 file redirect (`> $LOG 2>&1`)
+- **教训**: 避免在长运行进程后使用管道 tee
+
+## 模块: Evaluator
+
+### ISS-004: Stitch MCP generate_screen_from_text 高频 timeout
+- **状态**: 已知 (外部依赖)
+- **症状**: Stitch MCP 6 次调用全部 timeout
+- **根因**: Stitch MCP 服务对复杂 prompt 响应时间超过 tool timeout
+- **修复**: 外部依赖，Generator 自适应用 edit_screens 绕过
+- **教训**: 外部服务 timeout 需要 fallback 策略
+
+## 模块: Generator
+
+### ISS-005: Generator 在父 issue 上发布验收格式 comment
+- **状态**: 已修复
+- **症状**: Generator 子任务在父 issue 发布了 Evaluator 专用格式的 "验收报告" comment
+- **根因**: 子 issue 描述是"前端严格验收"，Generator 模仿 Evaluator 格式
+- **修复**: Generator SKILL.md 约束子任务只能在子 issue 上发布 comment
+- **教训**: Skill 间的输出格式必须隔离，避免格式混淆
+
+### ISS-006: Planner 把"验收"拆成子 issue
+- **状态**: 已修复
+- **症状**: Planner 创建"E2E 验收"子 issue → Generator 代替 Evaluator 做验收
+- **根因**: Planner 未区分 harness 内置流程（验收）和可拆分工作（代码实现）
+- **修复**: Planner SKILL.md 增加硬约束禁止创建验收类子 issue；contract_validator 在 dispatch 前校验
+- **教训**: Skill 输出必须有 schema 校验，不能信任 LLM 遵守规则

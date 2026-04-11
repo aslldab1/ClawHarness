@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass
 
-VALID_COMMANDS = ("/approve", "/reject", "/replan")
+VALID_COMMANDS = ("/approve", "/reject", "/replan", "/approve-plan")
 REASON_MAX_LEN = 2000
 REJECT_STREAK_ESCALATION_THRESHOLD = 2
 COLLABORATOR_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})

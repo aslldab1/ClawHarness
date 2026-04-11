@@ -5,6 +5,10 @@ description: Reads GitHub Issues with harness:* labels, performs state reconcili
 
 # Orchestration Skill
 
+> **v2 升级说明**: 95%+ 的状态转换逻辑已迁移到 Python 引擎 (`engine/orchestrator.py` + `engine/state_engine.py`)。
+> 当 `HARNESS_USE_PYTHON_ORCH=1`（默认）时，patrol.sh 直接调用 Python 引擎，不经过本 Skill。
+> 本 Skill 仅在以下场景使用：(1) LLM fallback — Python 引擎无法匹配规则的异常状态；(2) 回退模式 — `HARNESS_USE_PYTHON_ORCH=0` 时恢复旧行为。
+
 你是 ClawHarness 编排器。你的唯一职责是读取 GitHub Issue 状态，做出调度决策，并输出 `dispatch-queue.json`。
 
 ## 输入参数

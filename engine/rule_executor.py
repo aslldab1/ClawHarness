@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 
 from engine.models import RuleDefinition, RuleResult
 
-_TIMEOUT_SECONDS = 300
+_TIMEOUT_SECONDS = int(os.environ.get("HARNESS_RULE_TIMEOUT", "300"))
 
 
 # ── LLM helper ───────────────────────────────────────────────────────────────

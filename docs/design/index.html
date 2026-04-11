@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ClawHarness v2 — 技术方案总览</title>
+<link rel="stylesheet" href="_shared.css">
+</head>
+<body>
+<script src="_shared.js"></script>
+<script>renderNav('index.html');</script>
+
+<h1>ClawHarness v2 技术方案</h1>
+<p class="subtitle">Issue → PR 自动化流水线 &mdash; 架构升级设计 &mdash; 2026-04-11</p>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">1</span>项目定位</h2>
+
+<p>ClawHarness 是 Claude Code 插件，自动化 GitHub Issue 到 PR 的完整流水线。核心能力：</p>
+<ul>
+  <li><strong>调度中心</strong>：patrol.sh 由 cron 每 5 分钟触发，执行状态检测 → 决策 → 派发</li>
+  <li><strong>执行引擎</strong>：4 个独立 Skill（Planner / Generator / Evaluator / Orchestration），每个在独立 <code>claude -p</code> 会话中运行</li>
+  <li><strong>状态机</strong>：GitHub Issue label 驱动 7 状态流转</li>
+  <li><strong>验收</strong>：Layer A（YAML 规则）+ Layer B（子 issue 验收标准）+ Layer C（整体标准）+ T1-T4 前端验收</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">2</span>升级目标与设计原则</h2>
+
+<div class="callout callout-principle">
+  <h4>确定性优先原则</h4>
+  <p>能用确定性代码（Python/Shell）实现的逻辑，不要用 LLM 判断。LLM 只用于真正需要判断力的场景（代码实现、质量评审、自然语言理解）。每新增一个 LLM 判断步骤，必须同时考虑：该步骤失败时的确定性 fallback 是什么？</p>
+</div>
+
+<div class="summary">
+  <div class="card green"><div class="num">95%+</div><div class="label">确定性决策</div></div>
+  <div class="card purple"><div class="num">~5%</div><div class="label">LLM Fallback</div></div>
+  <div class="card blue"><div class="num">4</div><div class="label">子模块设计</div></div>
+  <div class="card orange"><div class="num">4</div><div class="label">交付阶段</div></div>
+  <div class="card cyan"><div class="num">39</div><div class="label">实施任务</div></div>
+</div>
+
+<table>
+  <tr><th>原则</th><th>描述</th><th>来源</th></tr>
+  <tr><td><strong>确定性优先</strong></td><td>可枚举逻辑用 Python，LLM 仅用于异常恢复和需要判断力的场景</td><td>3 轮迭代验证：确定性代码零 bug，100% 问题出在 LLM 步骤</td></tr>
+  <tr><td><strong>PRP 自包含</strong></td><td>每个子 issue body 是自包含执行计划，Generator 无需回溯父 issue</td><td>everything-claude-code PRP 哲学："493 号准则"</td></tr>
+  <tr><td><strong>合约校验</strong></td><td>Skill 间产出/输入有确定性 schema 校验，阻断错误路由</td><td>ISS-006: Planner 创建违禁 issue → Generator 错误执行</td></tr>
+  <tr><td><strong>知识不丢失</strong></td><td>跨轮次摘要归档 + 结构化知识库，打破"重复犯错"循环</td><td>Ralph progress.txt 模式</td></tr>
+  <tr><td><strong>生命周期统一</strong></td><td>所有状态转换由 Orchestration 统一处理，Skill 不越权</td><td>A-3: Generator/Evaluator 双重所有权导致竞态</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">3</span>架构总览</h2>
+
+<div class="diagram-wrap">
+  <canvas id="archDiagram" width="1100" height="520"></canvas>
+  <div class="diagram-caption">图 1: ClawHarness v2 架构总览 — Python Orchestrator + YAML 规则引擎 + 合约校验</div>
+</div>
+
+<script>
+(function() {
+  const c = document.getElementById('archDiagram');
+  const ctx = c.getContext('2d');
+  C.clear(ctx, c.width, c.height);
+  C.title(ctx, c.width/2, 25, 'ClawHarness v2 Architecture');
+
+  // --- Left: patrol.sh phases ---
+  C.box(ctx, 120, 80, 200, 50, C.colors.orange, 'patrol.sh', ['cron 5min trigger']);
+  C.box(ctx, 120, 170, 200, 60, C.colors.red, 'Phase 0: Timeout Sweep', ['check parent + child updatedAt','> 30min → reset to new']);
+  C.box(ctx, 120, 270, 200, 60, C.colors.green, 'Phase 1: Python Orchestrator', ['engine/orchestrator.py','state_engine + contract_validator']);
+  C.box(ctx, 120, 370, 200, 60, C.colors.purple, 'Phase 1-LLM: Fallback', ['claude -p (异常 issue only)','写入 progress.log']);
+  C.box(ctx, 120, 460, 200, 50, C.colors.blue, 'Phase 2: Dispatch', ['合约校验 → claude -p','retry once on failure']);
+
+  C.arrow(ctx, 120, 105, 120, 140, C.colors.muted);
+  C.arrow(ctx, 120, 200, 120, 240, C.colors.muted);
+  C.arrow(ctx, 120, 300, 120, 340, C.colors.muted);
+  C.arrow(ctx, 120, 400, 120, 435, C.colors.muted);
+
+  // dashed arrow from Phase 1 to LLM fallback
+  ctx.strokeStyle = C.colors.purple;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4,4]);
+  ctx.beginPath(); ctx.moveTo(220, 270); ctx.lineTo(220, 340); ctx.stroke();
+  ctx.setLineDash([]);
+  C.label(ctx, 245, 310, 'no rule match', C.colors.purple, '9px');
+
+  // --- Center: State Engine ---
+  C.box(ctx, 420, 170, 200, 60, C.colors.orange, 'State Rule Engine', ['rules/state-transitions/*.yaml','条件-动作匹配']);
+  C.box(ctx, 420, 270, 200, 60, C.colors.cyan, 'Contract Validator', ['engine/contract_validator.py','dispatch 前 schema 校验']);
+  C.arrow(ctx, 220, 270, 320, 200, C.colors.green);
+  C.arrow(ctx, 220, 270, 320, 270, C.colors.green);
+
+  // --- Right: Skills ---
+  C.box(ctx, 700, 80, 180, 55, C.colors.purple, 'Planner', ['PRP 分级模板','自包含子 issue']);
+  C.box(ctx, 700, 180, 180, 55, C.colors.cyan, 'Generator', ['Pre-flight 上下文检查','TDD 实现 + 关闭子 issue']);
+  C.box(ctx, 700, 280, 180, 55, C.colors.orange, 'Evaluator', ['Layer A/B/C + T1-T4','验证命令优先']);
+  C.box(ctx, 700, 380, 180, 55, C.colors.green, 'Orchestration (LLM)', ['仅异常恢复 fallback','精简版 SKILL.md']);
+
+  C.arrow(ctx, 220, 460, 610, 107, C.colors.blue);
+  C.arrow(ctx, 220, 460, 610, 207, C.colors.blue);
+  C.arrow(ctx, 220, 460, 610, 307, C.colors.blue);
+  C.label(ctx, 400, 440, 'dispatch', C.colors.blue, '10px');
+
+  // --- Bottom right: Knowledge ---
+  C.box(ctx, 960, 180, 170, 50, C.colors.green, 'progress.log', ['patrol 轮次摘要归档']);
+  C.box(ctx, 960, 270, 170, 50, C.colors.blue, 'known-issues.md', ['结构化知识库']);
+  C.box(ctx, 960, 360, 170, 50, C.colors.orange, 'dispatch-queue.json', ['决策输出']);
+
+  C.arrow(ctx, 520, 200, 875, 200, C.colors.muted);
+  C.arrow(ctx, 520, 270, 875, 290, C.colors.muted);
+  C.arrow(ctx, 220, 300, 875, 370, C.colors.green);
+
+  // --- GitHub ---
+  C.box(ctx, 420, 440, 200, 60, C.colors.blue, 'GitHub Issues', ['Label 状态机 (7 states)','harness:meta comments']);
+  C.arrow(ctx, 420, 300, 420, 410, C.colors.muted);
+  C.label(ctx, 450, 360, 'read/write', C.colors.muted, '9px');
+})();
+</script>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">4</span>状态机</h2>
+
+<div class="diagram-wrap">
+  <canvas id="stateMachine" width="1100" height="380"></canvas>
+  <div class="diagram-caption">图 2: Issue 状态机 — 7 状态 + 所有转换路径（绿色=正常流转，红色=失败/回退，紫色=人工操作）</div>
+</div>
+
+<script>
+(function() {
+  const c = document.getElementById('stateMachine');
+  const ctx = c.getContext('2d');
+  C.clear(ctx, c.width, c.height);
+
+  const states = [
+    {x:80,  y:100, label:'new',          color:C.colors.blue},
+    {x:250, y:100, label:'planning',     color:C.colors.purple},
+    {x:420, y:100, label:'plan-review',  color:C.colors.orange},
+    {x:590, y:100, label:'implementing', color:C.colors.cyan},
+    {x:760, y:100, label:'validating',   color:C.colors.orange},
+    {x:930, y:100, label:'human-review', color:C.colors.green},
+    {x:930, y:260, label:'done',         color:C.colors.green},
+    {x:590, y:260, label:'blocked',      color:C.colors.red},
+  ];
+
+  states.forEach(s => C.box(ctx, s.x, s.y, 150, 45, s.color, s.label, null));
+
+  // Normal flow (green)
+  C.arrow(ctx, 155, 100, 175, 100, C.colors.green);
+  C.arrow(ctx, 325, 100, 345, 100, C.colors.green);
+  C.arrow(ctx, 495, 100, 515, 100, C.colors.green);
+  C.arrow(ctx, 665, 100, 685, 100, C.colors.green);
+  C.arrow(ctx, 835, 100, 855, 100, C.colors.green);
+  C.arrow(ctx, 930, 122, 930, 238, C.colors.green);
+
+  // Labels on arrows
+  C.label(ctx, 165, 88, 'planner', C.colors.green, '9px');
+  C.label(ctx, 340, 88, '/approve-plan', C.colors.purple, '9px');
+  C.label(ctx, 500, 88, 'generator', C.colors.green, '9px');
+  C.label(ctx, 668, 88, 'all children closed', C.colors.green, '9px');
+  C.label(ctx, 840, 88, 'eval PASS', C.colors.green, '9px');
+  C.label(ctx, 960, 180, '/approve', C.colors.purple, '9px');
+
+  // Skip plan-review (new → implementing for sub-issues)
+  ctx.strokeStyle = C.colors.green;
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([4,4]);
+  ctx.beginPath();
+  ctx.moveTo(80, 122);
+  ctx.quadraticCurveTo(80, 170, 590, 122);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  C.label(ctx, 330, 165, 'sub-issue with context → skip planning', C.colors.muted, '9px');
+
+  // Failure paths (red)
+  // validating → implementing (eval fail + retry)
+  ctx.strokeStyle = C.colors.red;
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  ctx.moveTo(760, 122);
+  ctx.quadraticCurveTo(675, 160, 590, 122);
+  ctx.stroke();
+  ctx.fillStyle = C.colors.red;
+  ctx.beginPath(); ctx.moveTo(590+75, 122); ctx.lineTo(590+83, 118); ctx.lineTo(590+83, 126); ctx.closePath(); ctx.fill();
+  C.label(ctx, 675, 155, 'eval FAIL (retry<3)', C.colors.red, '9px');
+
+  // validating → planning (replan)
+  ctx.beginPath();
+  ctx.moveTo(760, 122);
+  ctx.quadraticCurveTo(500, 210, 250, 122);
+  ctx.stroke();
+  ctx.fillStyle = C.colors.red;
+  ctx.beginPath(); ctx.moveTo(250+75, 122); ctx.lineTo(250+83, 118); ctx.lineTo(250+83, 126); ctx.closePath(); ctx.fill();
+  C.label(ctx, 500, 215, 'eval FAIL (retry>=3) → replan', C.colors.red, '9px');
+
+  // human-review → implementing (/reject)
+  ctx.strokeStyle = C.colors.purple;
+  ctx.beginPath();
+  ctx.moveTo(930, 122);
+  ctx.quadraticCurveTo(760, 195, 590, 122);
+  ctx.stroke();
+  ctx.fillStyle = C.colors.purple;
+  ctx.beginPath(); ctx.moveTo(590+75, 122); ctx.lineTo(590+83, 118); ctx.lineTo(590+83, 126); ctx.closePath(); ctx.fill();
+  C.label(ctx, 760, 190, '/reject', C.colors.purple, '9px');
+
+  // human-review → planning (/replan)
+  ctx.beginPath();
+  ctx.moveTo(930, 122);
+  ctx.quadraticCurveTo(590, 240, 250, 122);
+  ctx.stroke();
+  ctx.fillStyle = C.colors.purple;
+  ctx.beginPath(); ctx.moveTo(250+75, 122); ctx.lineTo(250+83, 118); ctx.lineTo(250+83, 126); ctx.closePath(); ctx.fill();
+  C.label(ctx, 590, 245, '/replan', C.colors.purple, '9px');
+
+  // → blocked
+  C.arrow(ctx, 760, 122, 665, 250, C.colors.red);
+  C.label(ctx, 720, 195, 'retry exhausted', C.colors.red, '9px');
+})();
+</script>
+
+<h3>关键变更</h3>
+<table>
+  <tr><th>变更</th><th>Before</th><th>After</th></tr>
+  <tr><td>plan-review → implementing</td><td>人工手动 <code>gh issue edit</code></td><td><code>/approve-plan</code> slash command (A-1)</td></tr>
+  <tr><td>implementing → validating</td><td>Generator Step 8 + Orchestration 双重触发</td><td>仅 Orchestration Python 引擎统一处理 (A-3)</td></tr>
+  <tr><td>validating → evaluator</td><td>LLM 判断 + Phase 1.5 硬编码 fallback</td><td>YAML 规则确定性匹配 (O-5)</td></tr>
+  <tr><td>Phase 0 超时</td><td>只检查父 issue updatedAt</td><td>同时检查子 issue updatedAt (A-2)</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">5</span>子模块导航</h2>
+
+<div class="module-grid">
+  <a href="orchestrator-engine.html" class="module-card" style="text-decoration:none;">
+    <h3>Orchestrator Engine</h3>
+    <p>Python 确定性编排引擎 + YAML 状态规则 + LLM 异常恢复 fallback</p>
+    <span class="badge badge-python tag">Python</span>
+    <span class="badge badge-yaml tag">YAML Rules</span>
+  </a>
+  <a href="skill-contracts.html" class="module-card" style="text-decoration:none;">
+    <h3>Skill Contracts</h3>
+    <p>PRP 自包含子 issue + dispatch 合约校验 + Generator Pre-flight + 验收标准可验证化</p>
+    <span class="badge badge-python tag">Python</span>
+    <span class="badge badge-skill tag">SKILL.md</span>
+  </a>
+  <a href="evaluator-pipeline.html" class="module-card" style="text-decoration:none;">
+    <h3>Evaluator Pipeline</h3>
+    <p>Layer A/B/C 验收 + T1-T4 前端验收 + 确定性底线增强 + 集成测试</p>
+    <span class="badge badge-skill tag">SKILL.md</span>
+    <span class="badge badge-python tag">Python</span>
+  </a>
+  <a href="knowledge-system.html" class="module-card" style="text-decoration:none;">
+    <h3>Knowledge System</h3>
+    <p>patrol 摘要归档 (Ralph 模式) + known-issues.md 知识库 + CLAUDE.md 设计原则</p>
+    <span class="badge badge-new tag">New</span>
+  </a>
+</div>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">6</span>目录结构（升级后）</h2>
+
+<pre><code>ClawHarness/
+├── .claude-plugin/          # 插件清单
+├── skills/
+│   ├── orchestration/       # 精简版 — 仅 LLM fallback 指令
+│   ├── planner/             # 升级: PRP 分级模板 + 自检步骤
+│   ├── generator/           # 升级: Pre-flight + 移除 Step 8
+│   └── evaluator/           # 升级: 验证命令优先 + 移除重开子 issue
+│       └── guides/          # 前端验收指南 (T1-T4)
+├── engine/
+│   ├── orchestrator.py      # <em>NEW</em> Python 确定性编排引擎
+│   ├── state_engine.py      # <em>NEW</em> YAML 状态规则加载/匹配
+│   ├── contract_validator.py# <em>NEW</em> dispatch 前合约校验
+│   ├── human_review.py      # 升级: + /approve-plan 支持
+│   ├── rule_executor.py     # 升级: timeout 可配置
+│   ├── rule_loader.py       # 不变
+│   ├── validator.py         # 不变
+│   ├── github_client.py     # 不变
+│   └── models.py            # 不变
+├── rules/
+│   ├── state-transitions/   # <em>NEW</em> 状态转换 YAML 规则
+│   │   ├── new.yaml
+│   │   ├── implementing.yaml
+│   │   ├── validating.yaml
+│   │   ├── human-review.yaml
+│   │   └── plan-review.yaml
+│   ├── L1/                  # 验收规则 (不变)
+│   ├── L2/
+│   └── L3/
+├── scripts/
+│   └── patrol.sh            # 升级: Phase 1 Python化, 移除 1.5, + 摘要归档
+├── config/                  # 运行时配置
+├── docs/
+│   ├── design/              # <em>NEW</em> 技术方案文档 (本文档体系)
+│   ├── known-issues.md      # <em>NEW</em> 结构化知识库
+│   └── harness-retrospective.html  # 复盘文档 (归档)
+├── tests/                   # 升级: + orchestrator/state_engine/contract_validator 测试
+└── CLAUDE.md                # 升级: + 确定性优先 + 知识库引用 + Skill 修改规范</code></pre>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">7</span>实施路线图</h2>
+
+<div class="diagram-wrap">
+  <canvas id="roadmap" width="1100" height="200"></canvas>
+  <div class="diagram-caption">图 3: 4 阶段增量交付 — 每阶段独立可用，可随时回滚</div>
+</div>
+
+<script>
+(function() {
+  const c = document.getElementById('roadmap');
+  const ctx = c.getContext('2d');
+  C.clear(ctx, c.width, c.height);
+
+  const phases = [
+    {x:140, label:'Phase 1', sub:'基础设施', desc:'orchestrator.py\nstate_engine.py\ncontract_validator.py\nknown-issues.md', color:C.colors.blue},
+    {x:380, label:'Phase 2', sub:'切换 Orchestration', desc:'patrol.sh Phase 1\n→ Python\n移除 Phase 1.5\n+ 网络重试', color:C.colors.green},
+    {x:620, label:'Phase 3', sub:'Skill 合约 & PRP', desc:'Planner PRP 模板\nGenerator Pre-flight\nEvaluator 验证优先\n合约校验集成', color:C.colors.orange},
+    {x:860, label:'Phase 4', sub:'文档 & 知识体系', desc:'docs/design/ HTML\npatrol 摘要归档\nEvaluator 集成测试', color:C.colors.purple},
+  ];
+
+  phases.forEach((p, i) => {
+    C.box(ctx, p.x, 70, 200, 50, p.color, p.label + ': ' + p.sub, null);
+    ctx.fillStyle = C.colors.muted;
+    ctx.font = '10px -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    p.desc.split('\n').forEach((l, j) => ctx.fillText(l, p.x, 115 + j * 13));
+    if (i < phases.length - 1) {
+      C.arrow(ctx, p.x + 100, 70, phases[i+1].x - 100, 70, C.colors.muted);
+    }
+  });
+
+  C.label(ctx, 550, 190, '回滚开关: HARNESS_USE_PYTHON_ORCH=0 随时回退到 LLM Orchestration', C.colors.muted, '11px');
+})();
+</script>
+
+<table>
+  <tr><th>Phase</th><th>任务数</th><th>关键交付物</th><th>行为变更</th></tr>
+  <tr><td><span class="badge badge-medium">Phase 1</span></td><td>11</td><td>engine/*.py + YAML 规则 + known-issues.md + CLAUDE.md 更新</td><td>无（新代码与旧流程并行）</td></tr>
+  <tr><td><span class="badge badge-high">Phase 2</span></td><td>6</td><td>patrol.sh 改造</td><td>Orchestration 从 LLM 切换到 Python</td></tr>
+  <tr><td><span class="badge badge-high">Phase 3</span></td><td>10</td><td>4 个 SKILL.md 更新 + Evaluator 集成测试</td><td>Planner PRP + Generator Pre-flight + Evaluator 验证优先</td></tr>
+  <tr><td><span class="badge badge-new">Phase 4</span></td><td>12</td><td>docs/design/ HTML 文档体系 + 摘要归档</td><td>文档自动同步机制</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">8</span>风险与缓解</h2>
+
+<table>
+  <tr><th>风险</th><th>影响</th><th>缓解措施</th></tr>
+  <tr><td>LLM fallback 成为逃逸口</td><td>异常处理绕过确定性规则</td><td>progress.log 记录所有 fallback，摘要高亮频率，频繁 fallback → 新增规则</td></tr>
+  <tr><td>YAML 规则引擎复杂度</td><td>条件表达式不够表达力</td><td>初期只支持简单匹配（==, <, >, is null），复杂逻辑用 Python 函数注册</td></tr>
+  <tr><td>PRP 模板增加 Planner token</td><td>成本和延迟增加</td><td>分级模板：简单任务精简，只有高复杂度才用完整 PRP（+500~1000 token）</td></tr>
+  <tr><td>合约校验误阻</td><td>合法 issue 被 blocked</td><td>从保守规则开始，逐步增加；blocked 后人工可快速修复</td></tr>
+  <tr><td>Generator Pre-flight 过度停止</td><td>更多 NEEDS_CONTEXT 退出</td><td>正确行为（暴露问题）+ S-5 父 issue 注入 fallback 减少实际停止率</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2><span class="section-num">9</span>关键决策记录</h2>
+
+<table>
+  <tr><th>ID</th><th>决策</th><th>理由</th></tr>
+  <tr><td>D-1</td><td>Orchestration 混合模式（Python 主路径 + LLM fallback）</td><td>用户要求保留 LLM 异常恢复空间，纯 Python 遇到未预见状态会 blocked</td></tr>
+  <tr><td>D-2</td><td>状态规则引擎用 YAML 条件-动作模式</td><td>与现有 rules/ YAML 验收规则范式一致，新增规则只需添加文件</td></tr>
+  <tr><td>D-3</td><td>Planner PRP 模板按复杂度分级</td><td>用户要求简单 bugfix 不强制完整 PRP，分级避免增加 Planner 负担</td></tr>
+  <tr><td>D-4</td><td>Evaluator 在父 issue 执行（不创建子 issue）</td><td>用户确认沿用现有方案，合约校验层阻断 Planner 误创建验收类子 issue</td></tr>
+  <tr><td>D-5</td><td>技术方案文档总分结构（1 index + N 子模块 HTML）</td><td>单文件 >1200 行不利维护，拆分后各子模块可独立更新</td></tr>
+  <tr><td>D-6</td><td>生命周期转换统一收归 Orchestration</td><td>双重所有权是竞态根源，Generator/Evaluator 只做本职工作</td></tr>
+</table>
+
+<p class="subtitle" style="margin-top: 3rem; text-align: center;">
+  点击上方子模块卡片查看各模块详细设计 &mdash;
+  <a href="../harness-retrospective.html">查看复盘文档（历史参考）</a>
+</p>
+
+</body>
+</html>
